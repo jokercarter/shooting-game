@@ -158,7 +158,7 @@
   let debugProjectiles=[], projectiles=[], pickups=[], pickupSpawns=[], resources=[], resourceSpawns=[], previousProjectileIds=new Set(), projectileTrails=new Map(), particles=[], rings=[], muzzles=[], damageNumbers=[], started=false;
   let flags={}, teamScores={'0':0,'1':0}, winner=null;
   let selectedMap='tidal', selectedMode='normal', selectedSkin='wayfinder', selectedUpgrade='vitality', last=0, nextRenderAt=0, stateAt=0, stateIntervalMs=50, startedAt=0, dashReadyAt=0, inputTimer, inputIntervalMs=25, pingTimer, roomTimer, toastTimer, reconnectTimer=null, reconnectAttempts=0, intentionalSocketClose=false;
-  let latestFeedId=0, rackSignature='', lastHudAt=0, fpsFrames=0, fpsWindowAt=performance.now(), fpsValue=0, pingValue=0, resultShown=false;
+  let latestFeedId=0, rackSignature='', lastHudAt=0, fpsFrames=0, fpsWindowAt=performance.now(), fpsValue=0, pingValue=0, resultShown=false, stateMsgs=0, stateRate=0;
   let roundNumber=null, roundRemaining=null, roundElapsed=0, animationFrameId=null, joinError='', damageTimer=null, lastHitId=null;
   const renderSamples=[];
   const groundPatterns=new Map(), MAX_RENDER_FPS=100, MAX_PARTICLES=520, MAX_RINGS=110, MAX_MUZZLES=48, HUD_INTERVAL_MS=100, PICKUP_RESPAWN_SECONDS=45, RESOURCE_RESPAWN_SECONDS=38;
@@ -839,8 +839,13 @@
   function updatePerf(now){
     fpsFrames+=1;
     if(now-fpsWindowAt<500)return;
-    fpsValue=Math.round(fpsFrames*1000/(now-fpsWindowAt));fpsFrames=0;fpsWindowAt=now;
-    if(ui.perf)ui.perf.textContent='FPS '+fpsValue+' · RTT '+(pingValue?pingValue+'ms':'--')+' · STATE '+Math.round(1000/stateIntervalMs)+'Hz';
+    const span=now-fpsWindowAt;
+    fpsValue=Math.round(fpsFrames*1000/span);
+    // Measured throughput, not the interval the server advertises: this is the
+    // number that actually explains a choppy session.
+    stateRate=Math.round(stateMsgs*1000/span);
+    fpsFrames=0;stateMsgs=0;fpsWindowAt=now;
+    if(ui.perf)ui.perf.textContent='FPS '+fpsValue+' · RTT '+(pingValue?pingValue+'ms':'--')+' · NET '+stateRate+'/s';
   }
   function renderMatchResult(winnerId){
     if(!ui.matchResult||resultShown)return;
@@ -1139,6 +1144,7 @@
   }
   loadProfileCard();
   function handle(message){
+    if(message&&message.type==='state')stateMsgs+=1;
     if(message.type==='welcome'){
       reconnectAttempts=0;resumeToken=message.resume_token||null;roundNumber=null;lastHitId=null;
       cancelAnimationFrame(animationFrameId);animationFrameId=null;clearInterval(pingTimer);

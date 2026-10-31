@@ -248,7 +248,7 @@ test('display settings persist and live performance status is visible',async({pa
  await page.getByLabel('Pilot name').fill('SettingsPilot');
  await page.getByRole('button',{name:'Enter the arena'}).click();
  await expect(page.getByText('LIVE FRONTIER',{exact:true})).toBeVisible();
- await expect.poll(async()=>page.locator('#perf-label').textContent(),{timeout:4000}).toMatch(/FPS .* RTT .* STATE/);
+ await expect.poll(async()=>page.locator('#perf-label').textContent(),{timeout:4000}).toMatch(/FPS .* RTT .* NET/);
  const state=await page.evaluate(()=>({low:document.body.classList.contains('low-effects'),hiddenMap:document.body.classList.contains('hide-minimap'),scale:localStorage.getItem('morrow-fields-minimapScale')}));
  expect(state).toEqual({low:true,hiddenMap:true,scale:'1.35'});
  expect(await page.locator('#match-result').count()).toBe(1);

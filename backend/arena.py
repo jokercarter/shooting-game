@@ -2796,32 +2796,34 @@ def arena_leaderboard(limit: int = 10, hours: float = 24):
 class _HttpSession:
     def __init__(self, sid: str):
         self.id = sid
-        self.outbox: list[str] = []
-        self.base = 0
+        # Each entry carries a sequence number so a replaced frame still counts
+        # as new work for the reader; list length alone would hide it.
+        self.items: list[tuple[int, str, bool]] = []
+        self.seq = 0
         self.inbox: asyncio.Queue = asyncio.Queue()
         self.closed = False
         self.wake = asyncio.Event()
         self.task: asyncio.Task | None = None
-        self.tail_state = False
 
     @property
     def head(self) -> int:
-        return self.base + len(self.outbox)
+        return self.seq
 
     def push(self, text: str) -> None:
-        # A poll that arrives late only needs the newest snapshot, so a queued
+        # A reader that arrives late only needs the newest snapshot, so a queued
         # state is replaced instead of piling up behind newer ones.
         is_state = text.startswith('{"type":"state"') or text.startswith('{"type": "state"')
-        if is_state and self.outbox and self.tail_state:
-            self.outbox[-1] = text
+        self.seq += 1
+        if is_state and self.items and self.items[-1][2]:
+            self.items[-1] = (self.seq, text, True)
         else:
-            self.outbox.append(text)
-            if len(self.outbox) > 2000:
-                drop = len(self.outbox) - 2000
-                del self.outbox[:drop]
-                self.base += drop
-            self.tail_state = is_state
+            self.items.append((self.seq, text, is_state))
+            if len(self.items) > 2000:
+                del self.items[:len(self.items) - 2000]
         self.wake.set()
+
+    def since(self, cursor: int) -> list[str]:
+        return [text for seq, text, _ in self.items if seq > cursor]
 
     def shutdown(self) -> None:
         self.closed = True
@@ -2910,8 +2912,7 @@ async def transport_stream(sid: str, cursor: int = 0):
             last_beat = time.monotonic()
             yield ": ok\n\n"
             while not session.closed:
-                start = max(position, session.base)
-                pending = session.outbox[start - session.base:]
+                pending = session.since(position)
                 if pending:
                     for text in pending:
                         yield f"data: {text}\n\n"
@@ -2952,10 +2953,9 @@ async def transport_tick(payload: dict):
             await asyncio.wait_for(session.wake.wait(), timeout=min(max(remaining, 0.01), 0.25))
         except asyncio.TimeoutError:
             pass
-    start = max(cursor, session.base)
     return {
         "cursor": session.head,
-        "messages": session.outbox[start - session.base:],
+        "messages": session.since(cursor),
         "closed": session.closed,
     }
 
@@ -2973,10 +2973,9 @@ async def transport_poll(sid: str, cursor: int = 0, timeout: float = 15.0):
             await asyncio.wait_for(session.wake.wait(), timeout=min(max(remaining, 0.01), 1.0))
         except asyncio.TimeoutError:
             pass
-    start = max(cursor, session.base)
     return {
         "cursor": session.head,
-        "messages": session.outbox[start - session.base:],
+        "messages": session.since(cursor),
         "closed": session.closed,
     }
 
