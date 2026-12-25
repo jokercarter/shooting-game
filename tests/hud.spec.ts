@@ -1,0 +1,309 @@
+import {test,expect,Page} from '@playwright/test';
+
+// Layout contract of the combat HUD and the lobby. The match socket is mocked, so
+// every state below is exact and nothing depends on bots, luck or timing.
+const SIZES=[[1920,1080],[1440,1000],[1280,800],[800,600],[844,390],[390,844]] as const;
+const WEAPONS:Record<string,[string,string,number]>={
+  pulse:['Pulse Needle','1',-1],lobber:['Cinder Arc','2',1],flame:['Ember Reach','3',50],rotary:['Thorn Wheel','4',50],
+  flare:['Comet Driver','5',1],prism:['Prism Thread','6',999999],seeker:['Morrow Seeker','7',1],cursor:['Wayfinder','8',1],
+  scatter:['Shard Bloom','0',5],rapid_flare:['Comet Swarm','N',8],rapid_lobber:['Cinder Rain','M',8],
+  healing_wave:['Heartroot Beam','H',40],energy_sniper:['Aurora Lance','J',14],bug:['Mite Bloom','L',1],
+};
+const ammo=(mag:number,reserve:number,reload_remaining=0)=>({mag,reserve,reload_remaining});
+const pilot=(patch:any={})=>({
+  id:'local',name:'Pilot',x:1500,y:1000,angle:0,hue:'#73e5ce',skin:'wayfinder',hp:100,max_hp:100,armor:40,max_armor:100,energy:80,
+  weapon:'pulse',switch_remaining:0,owned_weapons:['pulse','rotary','flare','scatter'],
+  ammo:Object.fromEntries(Object.entries(WEAPONS).map(([key,[,,clip]])=>[key,ammo(clip,clip<0?-1:12)])),
+  upgrades:{},stat_points:0,level:3,xp:170,xp_start:140,xp_to_next:90,score:300,kills:3,deaths:1,dead:false,is_bot:false,...patch,
+});
+const rivals=(count:number)=>Array.from({length:count},(_,index)=>pilot({
+  id:'rival'+index,name:'Rival number '+(index+1),x:200+index*60,y:200,hue:'#f38b67',is_bot:index%2===0,score:900-index*40}));
+// A full rack, long numbers and an armoured hull: the widest the HUD ever gets.
+const CROWDED={hp:214,max_hp:260,score:128450,kills:214,deaths:109,level:28,xp:9020,xp_start:8800,xp_to_next:1240,weapon:'rotary',owned_weapons:Object.keys(WEAPONS)};
+const FEED=['Rival number 1 tagged out Pilot','Rival number 2: meet me at the north bridge, I have spare armor','Rival number 3 picked up Comet Driver','Pilot tagged out Rival number 4','Rival number 5 reached level 4'];
+
+async function enter(page:Page){
+  const definitions=await (await page.request.get('/api/arena/maps')).json();
+  const maps=Object.fromEntries(definitions.map(({id,...definition}:any)=>[id,definition]));
+  const weapons=Object.fromEntries(Object.entries(WEAPONS).map(([key,[name,slot,clip]])=>[key,{name,slot,clip,kind:'bolt',damage:28,reload:3,color:'#8de36c'}]));
+  let server:any,feedId=0;
+  const state=(patch:any={},extra:any={},crowd=5)=>({type:'state',room:'HUDLAB',mode:'normal',mode_name:'Free-for-All',map:'tidal',round_number:1,round_elapsed:75,round_remaining:405,
+    capacity:20,state_interval_ms:50,projectiles:[],winner:null,feed:[],players:[pilot(patch),...rivals(crowd)],...extra});
+  await page.addInitScript(()=>localStorage.setItem('morrow-fields-guide-v1','done'));
+  await page.routeWebSocket(/\/arena\/ws(\?.*)?$/,socket=>{
+    server=socket;
+    socket.onMessage(raw=>{
+      const message=JSON.parse(String(raw));
+      if(message.type==='join')socket.send(JSON.stringify({...state(),type:'welcome',id:message.spectator?'watcher':'local',spectator:message.spectator,maps,weapons}));
+    });
+  });
+  await page.goto('/arena/');
+  return {
+    join:async()=>{await page.getByRole('button',{name:'Enter the arena'}).click();await expect(page.getByText('LIVE FRONTIER',{exact:true})).toBeVisible()},
+    send:(patch:any={},extra:any={},crowd=5)=>server.send(JSON.stringify(state(patch,extra,crowd))),
+    // Feed lines expire after a few seconds, so each measurement brings its own.
+    feed:()=>FEED.map(content=>({id:++feedId,content})),
+  };
+}
+
+const HUD='.tally,#copy-room,.feed-item,#chat,.vitals,.match-state,#settings,#restart,.minimap-panel,.upgrade-box,.weapon-readout,.weapon-slot,.ability,.ability>kbd,#replay-controls,.toast.show';
+/** Geometry of the visible elements: which pairs touch, what leaves the window, what covers the middle 70%. */
+function layout(page:Page,selector=HUD){
+  return page.evaluate(async selector=>{
+    // Entrances take a fraction of a second; measure where things come to rest.
+    await Promise.all(document.getAnimations().filter(motion=>Number(motion.effect?.getComputedTiming().endTime)<1000).map(motion=>motion.finished.catch(()=>null)));
+    const shown=[...document.querySelectorAll<HTMLElement>(selector)].filter(element=>element.checkVisibility({visibilityProperty:true}));
+    const boxes=shown.map(element=>({element,label:element.id||element.className||element.tagName,box:element.getBoundingClientRect()}));
+    const touching:string[]=[],outside:string[]=[];
+    boxes.forEach((a,index)=>{
+      if(a.box.left<-1||a.box.top<-1||a.box.right>innerWidth+1||a.box.bottom>innerHeight+1)outside.push(a.label);
+      for(const b of boxes.slice(index+1)){
+        if(a.element.contains(b.element)||b.element.contains(a.element))continue;
+        const width=Math.min(a.box.right,b.box.right)-Math.max(a.box.left,b.box.left),height=Math.min(a.box.bottom,b.box.bottom)-Math.max(a.box.top,b.box.top);
+        if(width>1&&height>1)touching.push(a.label+' × '+b.label);
+      }
+    });
+    let covered=0,points=0;
+    for(let y=innerHeight*.15;y<innerHeight*.85;y+=6)for(let x=innerWidth*.15;x<innerWidth*.85;x+=6){
+      points+=1;if(boxes.some(({box})=>x>=box.left&&x<box.right&&y>=box.top&&y<box.bottom))covered+=1;
+    }
+    return {touching,outside,centre:covered/points*100,count:boxes.length};
+  },selector);
+}
+
+test('HUD groups never overlap and leave the middle of the field open',async({page})=>{
+  const match=await enter(page);await match.join();
+  for(const [width,height] of SIZES){
+    await page.setViewportSize({width,height});
+    for(const [name,patch,crowd] of [['calm',{},5],['crowded',CROWDED,19]] as const){
+      match.send(patch,{feed:match.feed()},crowd);
+      await expect(page.locator('.feed-item')).not.toHaveCount(0);
+      await expect(page.locator('#score')).toHaveText(name==='calm'?'0300':'128450');
+      await expect(page.locator('.weapon-slot')).toHaveCount(name==='calm'?4:14);
+      const found=await layout(page),where=`${name} at ${width}x${height}`;
+      expect(found.count,where).toBeGreaterThan(12);
+      expect(found.touching,where).toEqual([]);
+      expect(found.outside,where).toEqual([]);
+      // Desktop keeps the middle clear outright. On a small window the feed, a
+      // toast and a full rack may reach into its rim.
+      const limit=width>=1280?.5:width>600&&height>480?10:30;
+      expect(found.centre,where).toBeLessThanOrEqual(limit);
+      await page.locator('#feed').evaluate(feed=>feed.replaceChildren());
+    }
+  }
+});
+
+test('the labels that used to be covered are readable again',async({page})=>{
+  const match=await enter(page);await match.join();match.send();
+  const parts='.match-state>*,.topbar-actions>*,.vitals>*,.tally>*,#copy-room,.minimap-heading>*,#mini-map,.game-footer span,.brand';
+  for(const [width,height] of SIZES){
+    await page.setViewportSize({width,height});
+    const found=await layout(page,parts);
+    expect(found.touching,`${width}x${height}`).toEqual([]);
+    expect(found.outside,`${width}x${height}`).toEqual([]);
+  }
+  await expect(page.locator('.health-label')).toBeVisible();
+  await expect(page.locator('.tally small')).toHaveText('3 kills · 1 downs');
+});
+
+test('stat points fold into a strip until there is something to spend',async({page})=>{
+  const match=await enter(page);await match.join();
+  const box=page.locator('.upgrade-box'),confirm=page.locator('#confirm-upgrade');
+  for(const [width,height] of SIZES){
+    await page.setViewportSize({width,height});
+    match.send({upgrades:{vitality:2}});
+    await expect(confirm).toBeHidden();
+    expect((await box.boundingBox())!.height,`strip at ${width}x${height}`).toBeLessThan(42);
+    await page.locator('[data-upgrade="swift"]').click();
+    await expect(page.locator('[data-upgrade="swift"]')).toHaveAttribute('aria-pressed','true');
+    match.send({upgrades:{vitality:2},stat_points:2});
+    await expect(confirm).toBeEnabled();
+    await expect(confirm).toBeInViewport({ratio:1});
+    for(const button of await page.locator('[data-upgrade]').all())await expect(button).toBeInViewport({ratio:.99});
+    const found=await layout(page,HUD+',[data-upgrade],#confirm-upgrade');
+    expect(found.touching,`open at ${width}x${height}`).toEqual([]);
+    expect(await box.evaluate(element=>[element.scrollWidth-element.clientWidth,element.scrollHeight-element.clientHeight]),`cut at ${width}x${height}`).toEqual([0,0]);
+  }
+  await expect(page.locator('#upgrade-points')).toContainText('Stat points 2');
+  await expect(page.locator('#upgrade-points')).toHaveAttribute('data-points','2');
+});
+
+test('weapon slots tell ready, switching, reloading and dry apart',async({page})=>{
+  const match=await enter(page);await match.join();
+  const slot=(key:string)=>page.locator(`[data-weapon="${key}"]`),status=page.locator('#reload-status');
+  const base=pilot().ammo;
+  match.send();
+  await expect(slot('pulse')).toHaveClass(/active/);
+  await expect(status).toBeHidden();
+  match.send({weapon:'rotary',switch_remaining:.3});
+  await expect(slot('rotary')).toHaveClass(/switching/);
+  await expect(slot('rotary')).toHaveCSS('border-top-style','dashed');
+  match.send({weapon:'rotary',ammo:{...base,rotary:ammo(0,62,1.5)}});
+  await expect(slot('rotary')).toHaveClass(/reloading/);
+  await expect(status).toBeVisible();
+  await expect(page.locator('#weapon-info')).toBeHidden();
+  const fill=await slot('rotary').evaluate(element=>parseFloat(getComputedStyle(element,'::before').height)/element.clientHeight);
+  expect(fill).toBeGreaterThan(.35);expect(fill).toBeLessThan(.65);
+  match.send({weapon:'flare',owned_weapons:['pulse','flare','prism'],ammo:{...base,flare:ammo(0,0)}});
+  await expect(slot('flare')).toHaveAttribute('data-stock','empty');
+  await expect(slot('pulse')).not.toHaveAttribute('data-stock','empty');
+  await expect(status).toHaveClass(/empty/);
+  // A magazine that never empties is shown as ∞, not as its 999999 rounds.
+  await expect(slot('prism').locator('.weapon-ammo')).toHaveAttribute('data-now','∞');
+  await expect(slot('prism').locator('.weapon-ammo')).not.toHaveAttribute('data-reserve',/./);
+});
+
+test('health reads at a glance and warns when it runs low',async({page})=>{
+  const match=await enter(page);await match.join();
+  const frame=page.locator('.arena-frame'),number=page.locator('#health-number'),rim=page.locator('.low-health');
+  match.send({hp:94.60000000000002});
+  await expect(number).toHaveAttribute('data-now','95');
+  await expect(frame).toHaveAttribute('data-health','steady');
+  await expect(rim).toHaveCSS('opacity','0');
+  match.send({hp:26.4});
+  await expect(frame).toHaveAttribute('data-health','low');
+  await expect(number).toHaveText('26.4 / 100');
+  await expect.poll(()=>rim.evaluate(element=>Number(getComputedStyle(element).opacity))).toBeGreaterThan(.5);
+  // The trailing ghost holds the old length for a moment, then settles on the new one.
+  await expect.poll(()=>page.locator('.vitals').evaluate(element=>(element as HTMLElement).style.getPropertyValue('--ghost'))).toBe('26.4%');
+  match.send({hp:9});
+  await expect(frame).toHaveAttribute('data-health','critical');
+  expect(await rim.evaluate(element=>element.getAnimations().length)).toBe(1);
+  // Low effects and the system setting both keep the warning and hold it still.
+  const pulses=(low:boolean)=>rim.evaluate((element,low)=>{document.body.classList.toggle('low-effects',low);return element.getAnimations().length},low);
+  expect(await pulses(true)).toBe(0);expect(await pulses(false)).toBe(1);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  expect(await rim.evaluate(element=>element.getAnimations().length)).toBe(0);
+  await expect(rim).toHaveCSS('opacity','1');
+  match.send({hp:9,energy:25});
+  await expect(page.locator('[data-ability="shield"]')).toHaveAttribute('data-short','');
+  await expect(page.locator('[data-ability="repair"]')).not.toHaveAttribute('data-short','');
+});
+
+test('the HUD stays complete when hud.js does not load',async({page})=>{
+  await page.route('**/arena/hud.js**',route=>route.abort());
+  const match=await enter(page);await match.join();
+  for(const [width,height] of SIZES){
+    await page.setViewportSize({width,height});const where=`${width}x${height}`;
+    match.send({stat_points:2,hp:64,weapon:'rotary'});
+    await expect(page.locator('#confirm-upgrade')).toBeInViewport({ratio:1});
+    await expect(page.locator('#health-number')).toHaveText('64 / 100');
+    for(const text of ['#health-number','#ammo','#upgrade-points','.weapon-ammo']){
+      expect(await page.locator(text).first().evaluate(element=>parseFloat(getComputedStyle(element).fontSize)),text+' at '+where).toBeGreaterThanOrEqual(10);
+    }
+    const found=await layout(page);
+    expect(found.touching,where).toEqual([]);expect(found.outside,where).toEqual([]);
+  }
+});
+
+test('a hit lights the edge it came from and does not block the pointer',async({page})=>{
+  const match=await enter(page);await match.join();
+  const glow=page.locator('#damage-direction');let id=0;
+  for(const direction of ['left','right','top','bottom'] as const){
+    // The glow lives for 0.6 s, so it is measured in the page on the first frame it shows.
+    const caught=page.waitForFunction(direction=>{
+      const glow=document.querySelector<HTMLElement>('#damage-direction')!,box=glow.getBoundingClientRect();
+      if(glow.classList.contains('hidden')||glow.dataset.direction!==direction)return null;
+      return {left:box.left,right:innerWidth-box.right,top:box.top,bottom:innerHeight-box.bottom,area:box.width*box.height,pointer:getComputedStyle(glow).pointerEvents};
+    },direction);
+    match.send({hp:90-id*5,hit_feedback:{id:++id,direction,age:0}});
+    const seen=(await (await caught).jsonValue())!;
+    expect(Math.abs(seen[direction]),direction).toBeLessThan(1);
+    expect(seen.area,direction).toBeGreaterThan(10000);
+    expect(seen.pointer).toBe('none');
+    await expect(glow).toBeHidden();
+  }
+});
+
+test('display switches, minimap size and spectating keep hiding what they name',async({page})=>{
+  const match=await enter(page);await match.join();match.send();
+  const map=page.locator('.minimap-panel'),width=async()=>(await map.boundingBox())!.width;
+  const normal=await width(),resize=(value:string)=>page.locator('#option-minimap-scale').evaluate((input:HTMLInputElement,value)=>{input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}))},value);
+  await resize('1.4');
+  await expect.poll(async()=>Math.round((await width())/normal*100)).toBe(140);
+  for(const [w,h] of SIZES){await page.setViewportSize({width:w,height:h});expect((await layout(page)).touching,`large minimap at ${w}x${h}`).toEqual([])}
+  await page.setViewportSize({width:1280,height:800});await resize('1');
+  await page.locator('#settings').click();
+  await expect(page.locator('#options-panel')).toBeInViewport({ratio:1});
+  for(const [option,...hidden] of [['minimap','.minimap-panel'],['weapons','.loadout-panel','.ability-stack','.upgrade-box'],['perf','#perf-label']]){
+    const target=page.locator('#option-'+option);
+    await target.uncheck();for(const part of hidden)await expect(page.locator(part)).toBeHidden();
+    await target.check();for(const part of hidden)await expect(page.locator(part)).toBeVisible();
+  }
+  await page.locator('#settings').click();
+  await page.locator('#restart').click();
+  await expect(page.locator('.hud-left')).toBeHidden();
+  await page.locator('#room-code').fill('HUDLAB');await page.getByRole('button',{name:'Spectate'}).click();
+  await expect(page.getByText('SPECTATING',{exact:true})).toBeVisible();
+  for(const part of ['.vitals','.tally','.weapon-readout','.loadout-panel','.ability-stack','.upgrade-box'])await expect(page.locator(part)).toBeHidden();
+  await expect(map).toBeVisible();
+});
+
+test('banner, results and ranking fit every window with their actions in reach',async({page})=>{
+  const match=await enter(page);await match.join();
+  for(const [width,height] of SIZES){
+    await page.setViewportSize({width,height});const where=`${width}x${height}`;
+    match.send({hp:0,dead:true,respawn_in:3,death_feedback:{id:1,cause:'combat',killer:'Rival number 1',weapon:'flare'}});
+    await expect(page.locator('#death-banner')).toBeInViewport({ratio:1});
+    expect((await layout(page,'#death-banner,.vitals,.tally,.minimap-panel,.match-state,.ability,.weapon-readout')).touching,where).toEqual([]);
+    match.send({},{winner:'local',map_votes:{tidal:1,glass:2,ember:0},map_vote_in:12},11);
+    await expect(page.locator('.match-result-row')).toHaveCount(8);
+    await expect(page.locator('#match-result')).toBeInViewport({ratio:1});
+    for(const name of ['Save replay','Play again','Back to lobby']){
+      const action=page.locator('#match-result').getByRole('button',{name,exact:true});
+      await action.scrollIntoViewIfNeeded();await expect(action,name+' at '+where).toBeInViewport({ratio:1});
+    }
+    match.send({},{},19);
+    await expect(page.locator('#match-result')).toBeHidden();
+    await page.keyboard.down('Tab');
+    const board=page.locator('#scoreboard');
+    await expect(board).toBeInViewport({ratio:1});await expect(board.locator('.score-row')).toHaveCount(20);
+    expect(await board.evaluate(element=>element.scrollHeight-element.clientHeight),'rows below the fold at '+where).toBeLessThanOrEqual(0);
+    expect(await board.locator('.score-row span:first-child').evaluateAll(names=>names.filter(name=>name.scrollWidth>name.clientWidth+1).length),'cut names at '+where).toBe(0);
+    await page.keyboard.up('Tab');
+    await page.locator('#settings').click();
+    const options=page.locator('#options-panel');
+    await expect(options).toBeInViewport({ratio:1});
+    expect(await options.evaluate(element=>element.scrollHeight-element.clientHeight),'settings below the fold at '+where).toBeLessThanOrEqual(0);
+    await page.locator('#settings').click();
+  }
+});
+
+test('lobby leads with the name and the entry button, and open options stay inside',async({page})=>{
+  await page.route('**/api/arena/rooms',route=>route.fulfill({json:Array.from({length:7},(_,index)=>({code:'ROOM0'+index,map:'tidal',map_name:'Mosswood Crossing',mode:'normal',mode_name:'Infection Survival',players:index,capacity:24}))}));
+  await page.goto('/arena/');
+  await expect(page.locator('.room-card')).toHaveCount(7);
+  const start=page.getByRole('button',{name:'Enter the arena'}),toggle=page.locator('#toggle-advanced');
+  for(const [width,height] of SIZES){
+    await page.setViewportSize({width,height});const where=`${width}x${height}`;
+    await expect(page.getByLabel('Pilot name')).toBeInViewport({ratio:1});
+    await expect(start).toBeInViewport({ratio:1});
+    const before=(await start.boundingBox())!;
+    await toggle.click();
+    await page.locator('.lobby-card').evaluate(card=>card.scrollTo(0,0));
+    const after=(await start.boundingBox())!;
+    expect(Math.abs(after.y-before.y),'entry button moved at '+where).toBeLessThan(2);
+    const spill=await page.locator('.lobby-card').evaluate(card=>[...card.querySelectorAll<HTMLElement>('.sign *')].filter(element=>{
+      const panel=element.closest('.sign')!.getBoundingClientRect(),box=element.getBoundingClientRect();
+      return box.width>0&&(box.left<panel.left-1||box.right>panel.right+1);
+    }).map(element=>element.id||element.className));
+    expect(spill,where).toEqual([]);
+    expect((await layout(page,'.lobby-main,.open-rooms')).touching,where).toEqual([]);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),where).toBe(true);
+    for(const option of ['[data-mode="zombie_coop"]','#skin-cycle','[data-map="ember"]']){
+      await page.locator(option).scrollIntoViewIfNeeded();await expect(page.locator(option),option+' at '+where).toBeInViewport({ratio:.95});
+    }
+    await toggle.click();await page.locator('.lobby-card').evaluate(card=>card.scrollTo(0,0));
+  }
+});
+
+test('keyboard focus is always drawn',async({page})=>{
+  await page.goto('/arena/');
+  await page.getByLabel('Pilot name').focus();
+  for(let step=0;step<8;step+=1){
+    await page.keyboard.press('Tab');
+    const ring=await page.evaluate(()=>{const style=getComputedStyle(document.activeElement!);return {name:document.activeElement!.id||document.activeElement!.className,style:style.outlineStyle,width:parseFloat(style.outlineWidth)}});
+    expect(ring.style,ring.name).toBe('solid');
+    expect(ring.width,ring.name).toBeGreaterThanOrEqual(2);
+  }
+});

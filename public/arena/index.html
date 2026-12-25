@@ -3,30 +3,67 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#202d1b">
+  <meta name="theme-color" content="#1b2438">
   <title>Morrow Fields · Forest Skirmish</title>
+  <script src="/arena/hud.js?v=1" defer></script>
   <link rel="icon" href="/arena/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/arena/game.css?v=31">
+  <link rel="stylesheet" href="/arena/game.css?v=40">
 </head>
 <body>
+  <!-- Interface icons and lobby scenery, drawn for this project in the flat
+       ink-outlined style of docs/ART_DIRECTION.md. Fills use CSS variables so
+       the lobby scenery can change season with the selected map. -->
+  <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="3.4 3.354"/><circle cx="12" cy="12" r="5.6" fill="none" stroke="currentColor" stroke-width="3.6"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><path d="M10 12h10m-4-4.5 4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-dash" viewBox="0 0 24 24"><path d="M1.5 8h5M.8 12.2h4.6M2.4 16.4h3.4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity=".6"/><path d="M9 3.2h7.2v8l4.6 2.3a3 3 0 0 1 1.7 2.7v2.2H9z" fill="currentColor"/><path d="M8.2 18.4h15.2v1.4a1.6 1.6 0 0 1-1.6 1.6H9.8a1.6 1.6 0 0 1-1.6-1.6z" fill="currentColor" opacity=".6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 1.8 20.6 5v6.4c0 5.2-3.6 8.8-8.6 11-5-2.2-8.6-5.8-8.6-11V5z" fill="currentColor"/><path d="M12 5v14c3.6-1.9 5.8-4.3 5.8-7.8V7.1z" fill="#111828" opacity=".34"/></symbol>
+    <symbol id="i-repair" viewBox="0 0 24 24"><path d="M9.2 2.6h5.6a1.2 1.2 0 0 1 1.2 1.2V8h4.2a1.2 1.2 0 0 1 1.2 1.2v5.6a1.2 1.2 0 0 1-1.2 1.2H16v4.2a1.2 1.2 0 0 1-1.2 1.2H9.2A1.2 1.2 0 0 1 8 20.2V16H3.8a1.2 1.2 0 0 1-1.2-1.2V9.2A1.2 1.2 0 0 1 3.8 8H8V3.8a1.2 1.2 0 0 1 1.2-1.2z" fill="currentColor"/><path d="M8.2 15.8c0-4.6 2.6-7.4 7.6-7.6 0 5-2.7 7.6-7.6 7.6z" fill="#111828" opacity=".34"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.8" transform="rotate(-45 12 12)"><rect x="1.5" y="8" width="11" height="8" rx="4"/><rect x="11.5" y="8" width="11" height="8" rx="4"/></g></symbol>
+
+    <symbol id="s-tree" viewBox="0 0 140 150" overflow="visible"><ellipse cx="72" cy="140" rx="46" ry="8" fill="#1b2438" opacity=".22"/><rect x="60" y="82" width="22" height="58" rx="7" fill="#b57a3f" stroke="#1b2438" stroke-width="5.5"/><path d="M71 6c25 0 42 17 42 39 12 3 20 13 20 25 0 15-12 26-27 26-6 0-11-2-15-5-6 5-13 7-20 7s-14-2-20-7c-4 3-9 5-15 5C21 96 9 85 9 70c0-12 8-22 20-25C29 23 46 6 71 6z" fill="var(--tree)" stroke="#1b2438" stroke-width="5.5" stroke-linejoin="round"/><path d="M71 12c21 0 36 14 36 33 0 7-2 13-6 18-10 6-22 9-36 9-13 0-24-3-33-8-3-5-4-11-4-17 0-20 18-35 43-35z" fill="var(--tree-lit)"/><circle cx="55" cy="32" r="11" fill="var(--tree-hot)"/><circle cx="77" cy="24" r="5" fill="var(--tree-hot)"/></symbol>
+    <symbol id="s-bush" viewBox="0 0 120 60" overflow="visible"><path d="M14 58C4 58 0 50 4 42c3-6 9-8 14-7 2-12 12-20 25-19 8-14 30-15 38-1 13-2 23 5 25 17 8 0 13 6 13 13 0 8-6 13-14 13z" fill="var(--tree)" stroke="#1b2438" stroke-width="5" stroke-linejoin="round"/><path d="M22 38c3-10 12-16 24-14 8-10 22-10 28 1-10 10-32 16-52 13z" fill="var(--tree-lit)"/></symbol>
+    <symbol id="s-arch" viewBox="0 0 230 190" overflow="visible"><g stroke="#1b2438" stroke-width="6" stroke-linejoin="round"><path d="M8 188V84c0-46 38-78 88-78 34 0 62 14 77 38l-22 12 14 22-22 14v96h-34V92c0-20-14-33-34-33S42 72 42 92v96z" fill="#a9b4c5"/><path d="M182 188v-44l12-10 14 8 14-4v50z" fill="#a9b4c5"/></g><path d="M14 92c0-46 34-80 82-80 28 0 52 10 67 29l-14 8c-12-15-30-23-53-23-40 0-68 28-68 68v20H14zM188 150l8-7 12 7 8-2v10h-28z" fill="#d5dde8"/><path d="M14 138h26M112 132h28M14 164h26M112 160h28" stroke="#727f94" stroke-width="4" stroke-linecap="round"/><path d="M42 188c-2-12 4-20 12-20 4-8 16-8 20 0 8 0 12 8 10 20z" fill="var(--tree)" stroke="#1b2438" stroke-width="5" stroke-linejoin="round"/></symbol>
+  </svg>
+
   <main class="game-shell">
     <header class="game-topbar">
       <a href="/" class="brand"><span class="brand-mark">✳</span><span>MORROW <i>FIELDS</i></span></a>
       <div class="match-state"><span class="live-dot"></span><span id="state-label">WAITING FOR PILOTS</span><strong id="timer">00:00</strong><small id="perf-label" class="perf-label">FPS -- · STATE --</small></div>
-      <div class="topbar-actions"><button id="settings" class="quiet-button" type="button" aria-expanded="false">Settings</button><button id="restart" class="quiet-button" type="button">Back to Lobby</button></div>
+      <div class="topbar-actions"><button id="settings" class="quiet-button icon-button" type="button" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></button><button id="restart" class="quiet-button icon-button" type="button"><svg class="ico" aria-hidden="true"><use href="#i-exit"/></svg><span>Back to Lobby</span></button></div>
     </header>
     <section class="game-layout">
       <section class="arena-frame" aria-label="Morrow Fields online pixel arena">
         <canvas id="arena" width="960" height="640" tabindex="0"></canvas>
 
-        <aside class="loadout-panel" aria-label="Picked-up weapons">
-          <div class="weapon-list" id="weapon-list"></div>
-          <div class="ability-stack">
-            <button class="ability" type="button" data-ability="dash"><kbd>RMB</kbd><span><b>Dash</b><small>Short burst<div class="cooldown"><i id="dash-fill"></i></div></span></button>
-            <button class="ability" type="button" data-ability="shield"><kbd>Q</kbd><span><b>Shield</b><small>Brief damage cut</small></span></button>
-            <button class="ability" type="button" data-ability="repair"><kbd>E</kbd><span><b>Repair</b><small>Restore health</small></span></button>
+        <!-- Screen-edge signals: they sit on the rim and never take the pointer. -->
+        <div class="low-health" aria-hidden="true"></div>
+        <div id="damage-direction" class="damage-direction hidden" aria-label="Damage direction" role="status"></div>
+
+        <!-- Left rail: score, invite and feed at the top; chat and vitals at the bottom. -->
+        <div class="hud hud-left">
+          <div class="tally plate"><span class="hud-label">SCORE</span><b id="score">0000</b><small><span id="kills">0</span> kills · <span id="deaths">0</span> downs</small></div>
+          <button id="copy-room" class="copy-room hidden" type="button" title="Copy room link"><svg class="ico" aria-hidden="true"><use href="#i-link"/></svg>ROOM <b>------</b> <span>Copy invite link</span></button>
+          <div id="feed" class="kill-feed" aria-live="polite"></div>
+          <form id="chat" class="chat hidden"><input id="chat-input" maxlength="180" placeholder="Enter to send a message" autocomplete="off"></form>
+          <div class="vitals plate">
+            <b id="health-number">100 / 100</b><span class="hud-label health-label">HEALTH</span>
+            <div class="health"><span class="health-ghost" aria-hidden="true"></span><i id="health-fill"></i></div>
+            <div class="vital"><span class="hud-label armor-label">ARMOR</span><div class="armor"><i id="armor-fill"></i></div></div>
+            <div class="vital"><span class="hud-label energy-label">ENERGY</span><div class="energy"><i id="energy-fill"></i></div></div>
+            <div class="progression"><b id="level-badge">LV 1</b><div class="xp-bar"><i id="xp-fill"></i></div><small id="xp-label">0 / 60 XP</small></div>
           </div>
-          <div class="upgrade-box" aria-label="Upgrades">
+        </div>
+
+        <!-- Right rail: map, stat points, current weapon, weapon rack. -->
+        <div class="hud hud-right">
+          <aside class="minimap-panel plate" aria-label="Minimap and pilot ranking">
+            <div class="minimap-heading"><span id="map-name">MOSSWOOD</span><span id="pilot-count">1 / 20</span></div>
+            <canvas id="mini-map" width="192" height="128"></canvas>
+            <div id="mini-rows" class="mini-rows"></div>
+          </aside>
+          <!-- Folds to a strip while #confirm-upgrade is disabled, i.e. no points to spend. -->
+          <div class="upgrade-box plate" aria-label="Upgrades">
             <small id="upgrade-points" class="upgrade-points" aria-live="polite">Stat points 0 · +2 per level · Space to confirm</small>
             <div class="upgrade-grid">
               <button type="button" data-upgrade="vitality"><kbd>V</kbd> Hull<span class="upgrade-tier">0/8</span></button>
@@ -40,37 +77,44 @@
             </div>
             <button type="button" id="confirm-upgrade" class="upgrade-confirm" disabled><kbd>SPACE</kbd>Confirm upgrade</button>
           </div>
-        </aside>
-
-        <aside class="minimap-panel" aria-label="Minimap and pilot ranking">
-          <div class="minimap-heading"><span id="map-name">MOSSWOOD</span><span id="pilot-count">1 / 20</span></div>
-          <canvas id="mini-map" width="192" height="128"></canvas>
-          <div id="mini-rows" class="mini-rows"></div>
-        </aside>
-
-        <div class="hud top-left"><span class="hud-label">HEALTH</span><div class="health"><i id="health-fill"></i></div><b id="health-number">100 / 100</b><span class="hud-label armor-label">ARMOR</span><div class="armor"><i id="armor-fill"></i></div><span class="hud-label energy-label">ENERGY</span><div class="energy"><i id="energy-fill"></i></div><div class="progression"><b id="level-badge">LV 1</b><div class="xp-bar"><i id="xp-fill"></i></div><small id="xp-label">0 / 60 XP</small></div></div>
-        <div class="hud bottom-left"><span class="hud-label">SCORE</span><b id="score">0000</b><small><span id="kills">0</span> kills · <span id="deaths">0</span> downs</small></div>
-        <div class="hud bottom-center weapon-readout"><span class="hud-label" id="weapon-name">PULSE NEEDLE</span><b id="ammo">∞</b><small id="weapon-info">BOLT / 28 DMG</small><div id="reload-status" class="reload-status hidden" aria-live="polite"><span>RELOAD</span><i id="reload-fill"></i><small id="reload-label">0.0s</small></div></div>
-        <button id="copy-room" class="copy-room hidden" type="button" title="Copy room link">ROOM <b>------</b> <span>Copy invite link</span></button>
-        <div id="damage-direction" class="damage-direction hidden" aria-label="Damage direction" role="status"></div>
-        <div id="death-banner" class="death-banner hidden" aria-live="polite"><b>YOU WERE DOWNED</b><span id="death-receipt"></span><small id="death-status">Waiting to respawn…</small><small>Match level and upgrades are kept</small></div>
-        <section id="match-result" class="match-result hidden" aria-live="polite">
-          <p class="eyebrow">MATCH COMPLETE</p>
-          <h2 id="match-result-title">Battle over</h2>
-          <p id="match-result-subtitle" class="match-result-subtitle">Final score</p>
-          <div id="match-result-rows" class="match-result-rows"></div>
-          <div id="map-vote" class="map-vote"></div>
-          <small id="map-vote-status" class="map-vote-status">The next match starts after every pilot votes</small>
-          <div class="map-vote-progress"><i id="map-vote-progress-fill"></i></div>
-          <div class="match-result-actions"><button id="match-result-replay" type="button">Save replay</button><button id="match-result-again" type="button">Play again</button><button id="match-result-lobby" type="button">Back to lobby</button></div>
-        </section>
-        <div id="replay-controls" class="replay-controls hidden" aria-label="Replay controls">
-          <button id="replay-toggle" type="button">Pause</button>
-          <input id="replay-seek" type="range" min="0" max="1" step="1" value="0" aria-label="Replay position">
-          <span id="replay-time">0:00 / 0:00</span>
-          <button id="replay-exit" type="button">Exit replay</button>
+          <div class="weapon-readout plate"><span class="hud-label" id="weapon-name">PULSE NEEDLE</span><b id="ammo">∞</b><small id="weapon-info">BOLT / 28 DMG</small><div id="reload-status" class="reload-status hidden" aria-live="polite"><span>RELOAD</span><i id="reload-fill"></i><small id="reload-label">0.0s</small></div></div>
+          <aside class="loadout-panel" aria-label="Picked-up weapons"><div class="weapon-list" id="weapon-list"></div></aside>
         </div>
-        <aside id="options-panel" class="options-panel hidden" aria-label="Display settings">
+
+        <!-- Bottom centre: abilities. data-cost mirrors ABILITY_ENERGY_COSTS in
+             backend/arena.py and only dims a tile the pilot cannot afford yet. -->
+        <div class="hud hud-bottom">
+          <div id="replay-controls" class="replay-controls plate hidden" aria-label="Replay controls">
+            <button id="replay-toggle" type="button">Pause</button>
+            <input id="replay-seek" type="range" min="0" max="1" step="1" value="0" aria-label="Replay position">
+            <span id="replay-time">0:00 / 0:00</span>
+            <button id="replay-exit" type="button">Exit replay</button>
+          </div>
+          <div class="ability-stack">
+            <button class="ability" type="button" data-ability="dash"><kbd>RMB</kbd><svg class="ico" aria-hidden="true"><use href="#i-dash"/></svg><span class="ability-copy"><b>Dash</b><small>Short burst</small></span><span class="cooldown"><i id="dash-fill"></i></span></button>
+            <button class="ability" type="button" data-ability="shield" data-cost="33"><kbd>Q</kbd><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span class="ability-copy"><b>Shield</b><small>Brief damage cut</small></span></button>
+            <button class="ability" type="button" data-ability="repair" data-cost="20"><kbd>E</kbd><svg class="ico" aria-hidden="true"><use href="#i-repair"/></svg><span class="ability-copy"><b>Repair</b><small>Restore health</small></span></button>
+          </div>
+        </div>
+
+        <div id="toast" class="toast" aria-live="polite"></div>
+        <div id="death-banner" class="death-banner sign hidden" aria-live="polite"><b>YOU WERE DOWNED</b><span id="death-receipt"></span><small id="death-status">Waiting to respawn…</small><small>Match level and upgrades are kept</small></div>
+        <aside id="scoreboard" class="scoreboard sign hidden"><p class="eyebrow">PILOT RANKING <kbd>TAB</kbd></p><div id="score-rows"></div></aside>
+        <section id="match-result" class="match-result sign hidden" aria-live="polite">
+          <div class="result-standings">
+            <p class="eyebrow">MATCH COMPLETE</p>
+            <h2 id="match-result-title">Battle over</h2>
+            <p id="match-result-subtitle" class="match-result-subtitle">Final score</p>
+            <div id="match-result-rows" class="match-result-rows"></div>
+          </div>
+          <div class="result-next">
+            <div id="map-vote" class="map-vote"></div>
+            <small id="map-vote-status" class="map-vote-status">The next match starts after every pilot votes</small>
+            <div class="map-vote-progress"><i id="map-vote-progress-fill"></i></div>
+            <div class="match-result-actions"><button id="match-result-replay" type="button">Save replay</button><button id="match-result-again" type="button">Play again</button><button id="match-result-lobby" type="button">Back to lobby</button></div>
+          </div>
+        </section>
+        <aside id="options-panel" class="options-panel sign hidden" aria-label="Display settings">
           <p class="eyebrow">DISPLAY SETTINGS</p>
           <label><input id="option-low-effects" type="checkbox"> Low effects</label>
           <label><input id="option-minimap" type="checkbox"> Show minimap</label>
@@ -82,12 +126,8 @@
           <label class="replay-file-option"><span>Load a replay</span><input id="option-replay-file" type="file" accept="application/json,.json"></label>
           <button id="review-guide" class="quiet-button" type="button">Replay the tutorial</button>
         </aside>
-        <aside id="scoreboard" class="scoreboard hidden"><p class="eyebrow">PILOT RANKING <kbd>TAB</kbd></p><div id="score-rows"></div></aside>
-        <div id="feed" class="kill-feed" aria-live="polite"></div>
-        <form id="chat" class="chat hidden"><input id="chat-input" maxlength="180" placeholder="Enter to send a message" autocomplete="off"></form>
-        <div id="toast" class="toast" aria-live="polite"></div>
         <section id="onboarding" class="onboarding hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title" aria-describedby="guide-copy">
-          <div class="guide-card">
+          <div class="guide-card sign">
             <p class="eyebrow">FIELD MANUAL <span id="guide-step">01 / 03</span></p>
             <h2 id="guide-title"></h2>
             <p id="guide-copy"></p>
@@ -98,42 +138,78 @@
         </section>
 
         <div id="start-screen" class="overlay">
+          <!-- Lobby scenery. The season follows the selected map, the pilot follows the selected skin. -->
+          <svg class="lobby-scene" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
+            <rect width="1600" height="900" fill="var(--sky)"/>
+            <circle cx="899" cy="336" r="205" fill="var(--sky-lit)"/><circle cx="899" cy="336" r="128" fill="var(--disc)"/>
+            <g fill="var(--cloud)"><path d="M120 190h210a30 30 0 0 0 0-60h-18a52 52 0 0 0-98-14 40 40 0 0 0-62 24h-32a25 25 0 0 0 0 50z"/><path d="M1220 150h190a26 26 0 0 0 0-52h-20a46 46 0 0 0-86-12 34 34 0 0 0-52 20h-32a22 22 0 0 0 0 44z"/><path d="M690 120h120a19 19 0 0 0 0-38h-14a33 33 0 0 0-62-8 25 25 0 0 0-38 14h-6a16 16 0 0 0 0 32z"/></g>
+            <path d="M0 470c120-70 210-96 320-64 96 28 150-46 262-58 120-12 190 70 300 62 126-10 196-96 330-84 150 14 240 96 388 86v488H0z" fill="var(--ridge)"/>
+            <path d="M0 560c150-64 320-78 470-36 130 36 236 30 352-14 150-56 320-52 446-6 120 44 230 40 332 4v392H0z" fill="var(--hill-far)"/>
+            <g fill="var(--tree)"><circle cx="92" cy="520" r="21"/><circle cx="140" cy="508" r="21"/><circle cx="188" cy="500" r="21"/><circle cx="236" cy="496" r="21"/><circle cx="284" cy="496" r="21"/><circle cx="1330" cy="500" r="21"/><circle cx="1378" cy="512" r="21"/><circle cx="1426" cy="520" r="21"/><circle cx="1474" cy="522" r="21"/><circle cx="1522" cy="518" r="21"/></g>
+            <use href="#s-arch" x="820" y="372" width="230" height="190"/>
+            <path d="M0 664c180-70 360-86 540-40 120 30 220 36 330 10 190-46 420-60 730 26v240H0z" fill="var(--hill)" stroke="#1b2438" stroke-width="6"/>
+            <g transform="translate(50 0)"><path d="M760 632c40 40 6 74-34 104-52 40-60 90-10 170h330c-70-70-86-118-40-162 34-32 44-74 0-116-80-14-170-10-246 4z" fill="var(--water)" stroke="#1b2438" stroke-width="6" stroke-linejoin="round"/>
+            <path d="M800 662c22 34-4 62-30 88M842 716c-18 22-22 50-6 82M914 668c24 26 18 54-2 78" fill="none" stroke="var(--foam)" stroke-width="7" stroke-linecap="round"/>
+            <g stroke="#1b2438" stroke-width="6" stroke-linejoin="round"><path d="M674 742c110-34 238-34 350 0v42c-112-32-240-32-350 0z" fill="#d9a05f"/><path d="M720 730v44M776 720v44M832 716v44M888 718v44M944 726v44" stroke-width="5"/></g></g>
+            <use href="#s-tree" x="1372" y="486" width="196" height="210"/><use href="#s-tree" x="40" y="500" width="176" height="188"/><use href="#s-tree" x="1236" y="552" width="140" height="150"/>
+            <path d="M0 800c210-54 430-60 640-14 150 32 300 34 460 4 180-34 340-30 500 10v100H0z" fill="var(--turf)" stroke="#1b2438" stroke-width="6"/>
+            <g stroke="var(--blade)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="m96 850 10-26 10 26M330 836l9-24 9 24M566 852l9-24 9 24M1118 846l9-24 9 24M1318 838l10-26 10 26M1508 862l9-24 9 24"/></g>
+            <use href="#s-tree" x="-70" y="560" width="300" height="322"/><use href="#s-bush" x="206" y="792" width="150" height="75"/><use href="#s-bush" x="1180" y="786" width="132" height="66"/><use href="#s-tree" x="1412" y="580" width="280" height="300"/>
+            <g class="scene-pilot"><image data-pilot="wayfinder" href="/arena/generated/pilot-wayfinder-body.svg" x="811" y="562" width="176" height="220"/><image data-pilot="orchard" href="/arena/generated/pilot-orchard-body.svg" x="811" y="562" width="176" height="220"/><image data-pilot="ember" href="/arena/generated/pilot-ember-body.svg" x="811" y="562" width="176" height="220"/><image data-pilot="gear" href="/arena/generated/pilot-gear-body.svg" x="811" y="562" width="176" height="220"/></g>
+          </svg>
           <div class="lobby-card compact">
-            <div class="intro-tag"><span>FIELD NETWORK</span><i></i><span>BUILD 10</span></div>
-            <p class="eyebrow">FOREST FRONTIER · LIVE MULTIPLAYER ARENA</p>
-            <h1>Step into<br><em>Mosswood Frontier</em></h1>
-            <p class="intro-copy">Explore an original pixel-art map, grab weapons, and trade fire with friends. Whatever you pick up stays in the panel on the right — once ammo runs dry, hunt down the supply crates again.</p>
-            <div class="lobby-fields">
-              <label>Pilot name<input id="nickname" maxlength="18" value="Rifter"></label>
-              <label>Room code<input id="room-code" maxlength="8" placeholder="Optional"></label>
-              <button id="skin-cycle" class="skin-cycle" data-skin="wayfinder" aria-label="Switch pilot skin, current: Grove Scout" title="Switch pilot skin" type="button">
-                <span class="skin-preview" aria-hidden="true"></span>
-                <span class="skin-copy"><small>PILOT SKIN</small><b id="skin-name">Grove Scout</b></span>
-                <span class="skin-refresh" aria-hidden="true">↻</span>
-              </button>
-            </div>
-            <div class="lobby-advanced-row">
-              <button id="toggle-advanced" class="advanced-toggle" type="button" aria-expanded="false">More options ▾</button>
-              <small id="profile-line" class="profile-line hidden"></small>
-            </div>
-            <section class="mode-section" aria-label="Game mode">
-              <div class="mode-heading"><span>Game mode</span><small>Pick your arena rules</small></div>
-              <div class="mode-picker" role="group" aria-label="Game mode">
-                <button class="mode-card" data-mode="duel" aria-pressed="false" type="button"><span class="mode-mark">1v1</span><b>Five-Life Duel</b><small>1v1 duel</small></button>
-                <button class="mode-card active" data-mode="normal" aria-pressed="true" type="button"><span class="mode-mark">FFA</span><b>Free-for-All</b><small>Up to 20 pilots</small></button>
-                <button class="mode-card" data-mode="zombie_dm" aria-pressed="false" type="button"><span class="mode-mark">INF</span><b>Infection Deathmatch</b><small>Up to 24 pilots</small></button>
-                <button class="mode-card" data-mode="team_dm" aria-pressed="false" type="button"><span class="mode-mark">TDM</span><b>Team Deathmatch</b><small>Up to 20 pilots</small></button>
-                <button class="mode-card" data-mode="ctf" aria-pressed="false" type="button"><span class="mode-mark">CTF</span><b>Capture the Flag</b><small>Up to 20 pilots</small></button>
-                <button class="mode-card" data-mode="zombie_coop" aria-pressed="false" type="button"><span class="mode-mark">COOP</span><b>Infection Survival</b><small>Up to 24 pilots</small></button>
+            <div class="lobby-main">
+              <div class="lobby-title">
+                <div class="intro-tag"><span>FIELD NETWORK</span><i></i><span>BUILD 10</span></div>
+                <h1>Step into <br><em>Mosswood Frontier</em></h1>
+                <p class="eyebrow">FOREST FRONTIER · LIVE MULTIPLAYER ARENA</p>
               </div>
-            </section>
-            <div class="map-picker">
-              <button data-map="tidal" class="active" type="button"><span class="map-swatch tidal-swatch"></span><b>MOSSWOOD</b><small>Mosswood Crossing</small></button>
-              <button data-map="glass" type="button"><span class="map-swatch glass-swatch"></span><b>SUNVALE</b><small>Sunvale Orchard</small></button>
-              <button data-map="ember" type="button"><span class="map-swatch ember-swatch"></span><b>REDLEAF</b><small>Redleaf Ruins</small></button>
+              <div class="lobby-panel sign">
+                <div class="lobby-fields">
+                  <label class="field-name">Pilot name<input id="nickname" maxlength="18" value="Rifter"></label>
+                  <button id="start" class="start-button" type="button">Enter the arena <span>↗</span></button>
+                </div>
+                <div class="lobby-actions">
+                  <label class="field-room">Room code<input id="room-code" maxlength="8" placeholder="Optional"></label>
+                  <button id="watch-room" class="watch-button" type="button">Spectate</button>
+                  <small id="invite-note" class="invite-note hidden"></small>
+                  <small id="lobby-status" role="status" aria-live="polite">Searching for open rooms…</small>
+                  <button id="create-room" class="quiet-button hidden" type="button">Create a new room instead</button>
+                </div>
+                <div class="lobby-advanced-row">
+                  <button id="toggle-advanced" class="advanced-toggle" type="button" aria-expanded="false">More options ▾</button>
+                  <small id="profile-line" class="profile-line hidden"></small>
+                </div>
+                <section class="mode-section" aria-label="Game mode">
+                  <div class="mode-heading"><span>Game mode</span><small>Pick your arena rules</small></div>
+                  <div class="mode-picker" role="group" aria-label="Game mode">
+                    <button class="mode-card" data-mode="duel" aria-pressed="false" type="button"><span class="mode-mark">1v1</span><b>Five-Life Duel</b><small>1v1 duel</small></button>
+                    <button class="mode-card active" data-mode="normal" aria-pressed="true" type="button"><span class="mode-mark">FFA</span><b>Free-for-All</b><small>Up to 20 pilots</small></button>
+                    <button class="mode-card" data-mode="zombie_dm" aria-pressed="false" type="button"><span class="mode-mark">INF</span><b>Infection Deathmatch</b><small>Up to 24 pilots</small></button>
+                    <button class="mode-card" data-mode="team_dm" aria-pressed="false" type="button"><span class="mode-mark">TDM</span><b>Team Deathmatch</b><small>Up to 20 pilots</small></button>
+                    <button class="mode-card" data-mode="ctf" aria-pressed="false" type="button"><span class="mode-mark">CTF</span><b>Capture the Flag</b><small>Up to 20 pilots</small></button>
+                    <button class="mode-card" data-mode="zombie_coop" aria-pressed="false" type="button"><span class="mode-mark">COOP</span><b>Infection Survival</b><small>Up to 24 pilots</small></button>
+                  </div>
+                </section>
+                <button id="skin-cycle" class="skin-cycle" data-skin="wayfinder" aria-label="Switch pilot skin, current: Grove Scout" title="Switch pilot skin" type="button">
+                  <span class="skin-preview" aria-hidden="true"></span>
+                  <span class="skin-copy"><small>PILOT SKIN</small><b id="skin-name">Grove Scout</b></span>
+                  <span class="skin-refresh" aria-hidden="true">↻</span>
+                </button>
+                <div class="map-picker">
+                  <button data-map="tidal" class="active" type="button"><span class="map-swatch tidal-swatch"></span><b>MOSSWOOD</b><small>Mosswood Crossing</small></button>
+                  <button data-map="glass" type="button"><span class="map-swatch glass-swatch"></span><b>SUNVALE</b><small>Sunvale Orchard</small></button>
+                  <button data-map="ember" type="button"><span class="map-swatch ember-swatch"></span><b>REDLEAF</b><small>Redleaf Ruins</small></button>
+                </div>
+                <div class="lobby-notes">
+                  <p class="intro-copy">Explore an original pixel-art map, grab weapons, and trade fire with friends. Whatever you pick up stays in the panel on the right — once ammo runs dry, hunt down the supply crates again.</p>
+                  <p class="control-hint">WASD to move · Left click to fire · Right click to dash · Q/E abilities · Pick upgrades then Space · 1–0/N/M/H/J/L to switch weapons · Y alternate fire · Step into a portal to teleport<br>Free-for-All runs 8 minutes; death keeps your match growth, and every pilot restarts at level 1 next match.</p>
+                </div>
+              </div>
             </div>
-            <div class="lobby-actions"><button id="start" class="start-button" type="button">Enter the arena <span>↗</span></button><button id="watch-room" class="watch-button" type="button">Spectate</button><small id="invite-note" class="invite-note hidden"></small><small id="lobby-status" role="status" aria-live="polite">Searching for open rooms…</small><button id="create-room" class="quiet-button hidden" type="button">Create a new room instead</button></div>
-            <div class="open-rooms"><div class="rooms-heading"><span>Open rooms</span><button id="refresh-rooms" type="button">Refresh</button></div><div id="room-list" class="room-list"><span class="empty-rooms">No open rooms right now</span></div>
+            <div class="open-rooms sign">
+              <div class="rooms-heading"><span>Open rooms</span><button id="refresh-rooms" type="button">Refresh</button></div>
+              <div id="room-list" class="room-list"><span class="empty-rooms">No open rooms right now</span></div>
               <section class="lobby-chat" aria-label="Lobby chat">
                 <div class="lobby-chat-heading"><span>GLOBAL RELAY</span><small>Lobby channel</small></div>
                 <div id="lobby-chat-list" class="lobby-chat-list" role="log" aria-live="polite"><span class="lobby-chat-empty">Joining the lobby channel…</span></div>
@@ -141,7 +217,6 @@
               </section>
               <div class="lobby-network"><div class="network-kicker"><i></i><span>FIELD RELAY</span><b>ONLINE</b></div><div class="lobby-stats"><span><small>MAPS</small><strong>03</strong></span><span><small>MODES</small><strong>06</strong></span><span><small>PILOTS</small><strong>24</strong></span></div><p>Pick the same arena or share a room code to join friends. Standard rooms hold 20 pilots; infection modes hold 24.</p></div>
             </div>
-            <p class="control-hint">WASD to move · Left click to fire · Right click to dash · Q/E abilities · Pick upgrades then Space · 1–0/N/M/H/J/L to switch weapons · Y alternate fire · Step into a portal to teleport<br>Free-for-All runs 8 minutes; death keeps your match growth, and every pilot restarts at level 1 next match.</p>
           </div>
         </div>
       </section>
