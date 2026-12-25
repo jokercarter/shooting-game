@@ -282,12 +282,13 @@ test('health reads at a glance and warns when it runs low',async({page})=>{
   await expect.poll(()=>page.locator('.vitals').evaluate(element=>(element as HTMLElement).style.getPropertyValue('--ghost'))).toBe('26%');
   match.send({hp:9});
   await expect(frame).toHaveAttribute('data-health','critical');
-  expect(await rim.evaluate(element=>element.getAnimations().length)).toBe(1);
+  // Only the pulse counts: a fast machine looks while the rim is still fading in.
+  const pulses=(low=false)=>rim.evaluate((element,low)=>{document.body.classList.toggle('low-effects',low);return element.getAnimations().filter(motion=>motion instanceof CSSAnimation).length},low);
+  expect(await pulses()).toBe(1);
   // Low effects and the system setting both keep the warning and hold it still.
-  const pulses=(low:boolean)=>rim.evaluate((element,low)=>{document.body.classList.toggle('low-effects',low);return element.getAnimations().length},low);
-  expect(await pulses(true)).toBe(0);expect(await pulses(false)).toBe(1);
+  expect(await pulses(true)).toBe(0);expect(await pulses()).toBe(1);
   await page.emulateMedia({reducedMotion:'reduce'});
-  expect(await rim.evaluate(element=>element.getAnimations().length)).toBe(0);
+  expect(await pulses()).toBe(0);
   await expect(rim).toHaveCSS('opacity','1');
 });
 
