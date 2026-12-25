@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from . import store
+from . import bots, store
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 PROFILE_ROOM_TICKS = os.environ.get("ARENA_PROFILE_TICKS") == "1"
@@ -1071,7 +1071,8 @@ class Player:
     shield_until: float = 0
     next_shield: float = 0
     next_repair: float = 0
-    bot_next_think: float = 0
+    # What a bot knows and plans (``bots.Brain``); always None for people.
+    brain: object = field(default=None, repr=False, compare=False)
     cover_exposed_until: float = 0
     dead_until: float = 0
     # Where and how the pilot fell. The body stays on that spot for the whole
@@ -1087,18 +1088,18 @@ class Player:
     portal_cooldown_until: float = 0
 
     def __post_init__(self):
-        if self.is_bot:
-            self.owned_weapons = set(WEAPONS)
+        if self.is_bot and self.is_zombie:
+            # Infected bots never pick anything up: the mite launcher is their claw.
+            self.weapon = "bug"
+            self.owned_weapons = {"bug"}
         for key, weapon in WEAPONS.items():
             if weapon["clip"] < 0:
                 self.ammo[key] = {"mag": -1, "reserve": -1, "reload_until": 0}
             else:
-                # Reference behavior starts with only the basic laser. Other
-                # weapons become available after their map pickup; ammo is not
-                # capped by an artificial loadout size.
-                if self.is_bot:
-                    self.ammo[key] = {"mag": weapon["clip"], "reserve": -1, "reload_until": 0}
-                elif key in self.owned_weapons:
+                # Reference behavior starts with only the basic laser, for bots
+                # as well. Other weapons become available after their map
+                # pickup; ammo is not capped by an artificial loadout size.
+                if key in self.owned_weapons:
                     self.ammo[key] = {"mag": weapon["clip"], "reserve": -1, "reload_until": 0}
                 else:
                     self.ammo[key] = {"mag": 0, "reserve": 0, "reload_until": 0}
@@ -1130,6 +1131,8 @@ class Room:
     tick_profile_samples: list = field(default_factory=list, repr=False)
     round_number: int = 1
     match_recorded: bool = False
+    # Shared state of this room's bots (``bots.Director``), rebuilt every round.
+    bot_director: object = field(default=None, repr=False, compare=False)
 
 
 rooms: dict[str, Room] = {}
@@ -1432,10 +1435,10 @@ def _populate_bots(room: Room):
         bot = Player(
             id=f"bot-{secrets.token_hex(3)}", name=("MITE-" + str(index + 1).zfill(2)),
             x=x, y=y, hue="#f3bb61" if zombie else PLAYER_COLORS[index % len(PLAYER_COLORS)],
-            hp=140 if zombie else 100, weapon="bug" if zombie else "seeker",
-            is_bot=True, team=team, is_zombie=zombie,
+            hp=140 if zombie else 100, is_bot=True, team=team, is_zombie=zombie,
         )
         room.players[bot.id] = bot
+    bots.recruit(room)
 
 
 def _can_damage(room: Room, source: Player, target: Player):
@@ -1744,7 +1747,7 @@ async def broadcast(room: Room, message: dict | None = None):
     elif room.mode != "duel" and len(humans) == 1 and not any(p.is_bot for p in room.players.values()):
         bx, by = safe_spawn(room.map_id, room.players.values())
         bot = Player(id=f"bot-{secrets.token_hex(3)}", name="MITE-07", x=bx, y=by,
-                     hue="#f3bb61", weapon="seeker", is_bot=True)
+                     hue="#f3bb61", is_bot=True)
         room.players[bot.id] = bot
 
 
@@ -1764,32 +1767,8 @@ def _nearest_opponent(room: Room, player: Player):
 
 
 def _choose_bot_input(room: Room, bot: Player, now: float):
-    if now < bot.bot_next_think:
-        return
-    bot.bot_next_think = now + .16
-    target = _nearest_opponent(room, bot)
-    if not target:
-        bot.move_x = random.uniform(-.65, .65)
-        bot.move_y = random.uniform(-.65, .65)
-        bot.firing = False
-        return
-    dx, dy = target.x - bot.x, target.y - bot.y
-    distance = max(1, math.hypot(dx, dy))
-    bot.aim_x, bot.aim_y = target.x, target.y
-    if distance < 190:
-        bot.move_x, bot.move_y = dy / distance, -dx / distance
-    elif distance > 310:
-        bot.move_x, bot.move_y = dx / distance, dy / distance
-    else:
-        bot.move_x = bot.move_y = 0
-    bot.weapon = "seeker" if distance > 240 else "rotary"
-    if bot.is_zombie:
-        bot.weapon = "bug"
-        if distance > 235:
-            bot.move_x, bot.move_y = dx / distance, dy / distance
-        else:
-            bot.move_x = bot.move_y = 0
-    bot.firing = distance < 490
+    """Fill in one bot's controls for this tick; the behaviour lives in ``bots.py``."""
+    bots.drive(room, bot, now)
 
 
 def _apply_knockback(room: Room, target: Player, center_x: float, center_y: float,
@@ -2148,8 +2127,9 @@ def _reset_player_loadout(player: Player):
     """Respawn with the basic weapon, as in the reference game."""
     player.armor = 0
     player.cover_exposed_until = 0
-    player.owned_weapons = set(WEAPONS) if player.is_bot else {"pulse"}
-    player.weapon = "seeker" if player.is_bot else "pulse"
+    infected_bot = player.is_bot and player.is_zombie
+    player.weapon = "bug" if infected_bot else "pulse"
+    player.owned_weapons = {player.weapon}
     player.aim_started = 0
     player.switch_until = 0
     player.knockback_x = player.knockback_y = 0
@@ -2158,7 +2138,7 @@ def _reset_player_loadout(player: Player):
     for key, weapon in WEAPONS.items():
         if weapon["clip"] < 0:
             player.ammo[key] = {"mag": -1, "reserve": -1, "reload_until": 0}
-        elif player.is_bot:
+        elif key in player.owned_weapons:
             player.ammo[key] = {"mag": weapon["clip"], "reserve": -1, "reload_until": 0}
         else:
             player.ammo[key] = {"mag": 0, "reserve": 0, "reload_until": 0}
@@ -2218,7 +2198,7 @@ def _reset_round(room: Room, map_id: str, now: float):
         player.death_at = 0
         player.corpse_angle = 0
         player.death_feedback = player.hit_feedback = None
-        player.is_zombie = player.is_bot and room.mode == "zombie_coop"
+        player.is_zombie = player.is_bot and room.mode in {"zombie_coop", "zombie_dm"}
         player.hp = max_health(player)
         player.shield_until = player.jump_until = 0
         player.next_dash = player.portal_cooldown_until = 0
@@ -2611,10 +2591,12 @@ def _make_resources(room: Room):
 
 def _collect_pickups(room: Room, now: float):
     for player in room.players.values():
-        if player.is_bot or player.is_zombie or player.dead_until > now:
+        if player.is_zombie or player.dead_until > now:
             continue
         for item in room.pickups:
             if item["respawn_at"] > now or math.hypot(player.x - item["x"], player.y - item["y"]) > 25:
+                continue
+            if player.is_bot and not bots.usable(item["weapon"]):
                 continue
             weapon = WEAPONS[item["weapon"]]
             ammo = player.ammo[item["weapon"]]
@@ -2624,17 +2606,19 @@ def _collect_pickups(room: Room, now: float):
                 loaded = min(ammo_size, weapon["clip"])
                 ammo["mag"] = loaded
                 ammo["reserve"] += ammo_size - loaded
-                add_feed(room, player.name + " picked up " + weapon["name"])
+                event = " picked up " + weapon["name"]
             else:
                 ammo["reserve"] += ammo_size
-                add_feed(room, player.name + " recovered " + weapon["name"] + " ammo")
+                event = " recovered " + weapon["name"] + " ammo"
+            if not player.is_bot:   # bots restock all the time; keep the feed readable
+                add_feed(room, player.name + event)
             item["respawn_at"] = now + ITEM_RESPAWN
             break
 
 
 def _collect_resources(room: Room, now: float):
     for player in room.players.values():
-        if player.is_bot or player.is_zombie or player.dead_until > now:
+        if player.is_zombie or player.dead_until > now:
             continue
         maximum_hp = max_health(player)
         for item in room.resources:
@@ -2651,7 +2635,8 @@ def _collect_resources(room: Room, now: float):
                     continue
                 player.armor = min(100, player.armor + resource["amount"])
             item["respawn_at"] = now + RESOURCE_RESPAWN
-            add_feed(room, player.name + " picked up " + resource["name"])
+            if not player.is_bot:
+                add_feed(room, player.name + " picked up " + resource["name"])
             break
 
 
