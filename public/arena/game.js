@@ -123,26 +123,35 @@
     const socketLike={readyState:0,onopen:null,onmessage:null,onerror:null,onclose:null,http:false};
     let ws=null,sid=null,cursor=0,stopped=false,retryTimer=null,guardTimer=null;
     const fire=(handler,arg)=>{if(typeof handler==='function'){try{handler(arg)}catch(error){console.error(error)}}};
-    const halt=()=>{stopped=true;socketLike.readyState=3;clearTimeout(retryTimer);retryTimer=null;clearTimeout(guardTimer);guardTimer=null};
-    let outbox=[],flushing=false,sawData=false,streamRetry=0,tickMode=false,uploadTimer=null;
+    let outbox=[],flushing=false,sawData=false,streamRetry=0,tickMode=false,uploadTimer=null,uploadedAt=0;
+    const halt=()=>{stopped=true;socketLike.readyState=3;clearTimeout(retryTimer);retryTimer=null;clearTimeout(guardTimer);guardTimer=null;clearInterval(uploadTimer);uploadTimer=null;removeEventListener('pagehide',socketLike.close)};
+    // The server has ended this connection: pass it on, so the page can open a new one.
+    const end=()=>{if(!stopped){halt();fire(socketLike.onclose)}};
     const deliver=data=>{
       if(stopped)return true;
       if(Number.isFinite(data.cursor))cursor=data.cursor;
       const list=data.messages||[];
       if(list.length)sawData=true;
       for(const text of list)fire(socketLike.onmessage,{data:text});
-      if(data.closed){halt();fire(socketLike.onclose);return true}
-      return false;
+      if(data.closed)end();
+      return stopped;
     };
     // The upload channel runs several requests in parallel: on a long round trip
     // a single in-flight POST would throttle input to one update per second.
     let inflight=0;
     const MAX_UPLOADS=6;
+    const upload=(messages,goodbye=false)=>fetch('/api/arena/transport/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sid,messages,close:goodbye}),keepalive:goodbye});
     const flush=()=>{
-      if(stopped||!sid||!outbox.length||inflight>=MAX_UPLOADS)return;
-      const batch=outbox;outbox=[];inflight+=1;
-      fetch('/api/arena/transport/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sid,messages:batch})})
-        .catch(()=>{outbox=batch.concat(outbox)})
+      if(stopped||!sid||inflight>=MAX_UPLOADS)return;
+      if(!outbox.length){
+        // The server gives up on a page that says nothing for two minutes, and
+        // whoever only reads the lobby chat has nothing to say.
+        if(performance.now()-uploadedAt<30000)return;
+        outbox.push({type:'ping'});
+      }
+      const batch=outbox;outbox=[];inflight+=1;uploadedAt=performance.now();
+      upload(batch)
+        .then(response=>response.json().then(data=>{if(data.closed)end()},()=>{}),()=>{outbox=batch.concat(outbox)})
         .finally(()=>{inflight-=1});
     };
     // Fallback used only when the push channel cannot stream: one round trip
@@ -169,6 +178,7 @@
       if(stopped||!sid)return;
       try{
         const response=await fetch('/api/arena/transport/stream?sid='+encodeURIComponent(sid)+'&cursor='+cursor,{cache:'no-store'});
+        if(response.status===404&&sawData){end();return}
         if(!response.ok||!response.body)throw new Error('stream unavailable');
         const reader=response.body.getReader();
         const decoder=new TextDecoder();
@@ -182,11 +192,12 @@
           while((cut=buffer.indexOf('\n\n'))>=0){
             const block=buffer.slice(0,cut);buffer=buffer.slice(cut+2);
             block.split('\n').forEach(line=>{
+              if(stopped)return;
               if(line.startsWith('data: ')){
                 sawData=true;fire(socketLike.onmessage,{data:line.slice(6)});
               }else if(line.startsWith(': cursor ')){
                 const value=Number(line.slice(9));if(Number.isFinite(value))cursor=value;
-              }
+              }else if(line===': closed')end();
             });
           }
         }
@@ -203,8 +214,8 @@
         .then(response=>response.json())
         .then(data=>{
           if(stopped||!data.sid)throw new Error('no transport session');
-          sid=data.sid;cursor=0;socketLike.readyState=1;fire(socketLike.onopen);
-          startStream();uploadTimer=setInterval(flush,60);
+          sid=data.sid;cursor=0;socketLike.readyState=1;uploadedAt=performance.now();fire(socketLike.onopen);
+          startStream();uploadTimer=setInterval(flush,60);addEventListener('pagehide',socketLike.close);
           setTimeout(()=>{if(!sawData&&!stopped)startTick()},3500);
         })
         .catch(()=>{halt();fire(socketLike.onerror);fire(socketLike.onclose)});
@@ -224,14 +235,23 @@
       if(socketLike.readyState!==1)return;
       if(!socketLike.http){if(ws)ws.send(text);return}
       let message;try{message=JSON.parse(text)}catch(error){return}
-      // Input and ping carry absolute state, so only the freshest one is worth
-      // sending; events (chat, upgrades, votes) are queued in order.
-      const replaceable=message.type==='input'||message.type==='ping';
-      const at=replaceable?outbox.findIndex(queued=>queued.type===message.type):-1;
-      if(at>=0)outbox[at]=message;else outbox.push(message);
-      if(outbox.length>32)outbox=outbox.slice(-32);
+      // Input and ping carry absolute state, so a newer one replaces the one that
+      // waits last. A button that changed waits its turn: a short click is over
+      // before the next upload, and the server still has to see it pressed.
+      const last=outbox[outbox.length-1];
+      const outdated=last?.type===message.type&&(message.type==='ping'||message.type==='input'&&['fire','alt_fire','aiming'].every(button=>last[button]===message[button]));
+      if(outdated)outbox[outbox.length-1]=message;else outbox.push(message);
+      while(outbox.length>32)outbox.splice(Math.max(0,outbox.findIndex(queued=>queued.type==='input')),1);
     };
-    socketLike.close=()=>{const wasOpen=socketLike.readyState===1;halt();if(ws){try{ws.close()}catch(error){}}if(wasOpen)fire(socketLike.onclose)};
+    socketLike.close=()=>{
+      const wasOpen=socketLike.readyState===1;
+      halt();
+      // Like a WebSocket: deliver what still waits, then say goodbye. The page may
+      // be on its way out, so this upload has to outlive it.
+      if(sid&&wasOpen)upload(outbox,true).catch(()=>{});
+      if(ws){try{ws.close()}catch(error){}}
+      if(wasOpen)fire(socketLike.onclose);
+    };
     return socketLike;
   }
 

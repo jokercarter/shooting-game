@@ -2872,6 +2872,12 @@ def arena_leaderboard(limit: int = 10, hours: float = 24):
 # and a browser always sends one. The same room handlers therefore also run
 # over HTTP long polling: POST to send, GET to receive.
 
+# A page that vanished without a goodbye is given up after this long. An open
+# page is never that quiet: the lobby reports in every half minute.
+HTTP_SILENCE_SECONDS = 120
+# How long an ended session still hands out what the page has not read yet.
+HTTP_AFTERLIFE_SECONDS = 10
+
 
 class _HttpSession:
     def __init__(self, sid: str):
@@ -2908,6 +2914,7 @@ class _HttpSession:
     def shutdown(self) -> None:
         self.closed = True
         self.wake.set()
+        self.inbox.put_nowait(None)
 
 
 class _HttpSocket:
@@ -2928,7 +2935,8 @@ class _HttpSocket:
 
     async def receive_json(self):
         try:
-            message = await asyncio.wait_for(self.session.inbox.get(), timeout=120)
+            message = await asyncio.wait_for(self.session.inbox.get(),
+                                             timeout=HTTP_SILENCE_SECONDS)
         except asyncio.TimeoutError as exc:
             raise WebSocketDisconnect(code=1000) from exc
         if message is None:
@@ -2954,7 +2962,9 @@ async def transport_connect(payload: dict):
         try:
             await handler(shim)
         finally:
-            TRANSPORT_SESSIONS.pop(session.id, None)
+            session.shutdown()
+            asyncio.get_running_loop().call_later(
+                HTTP_AFTERLIFE_SECONDS, TRANSPORT_SESSIONS.pop, session.id, None)
 
     session.task = asyncio.create_task(run())
     return {"sid": session.id}
@@ -2974,6 +2984,8 @@ async def transport_send(payload: dict):
         message = payload.get("message")
         if isinstance(message, dict):
             await session.inbox.put(message)
+    if payload.get("close"):
+        await session.inbox.put(None)
     return {"ok": True}
 
 
@@ -2991,15 +3003,21 @@ async def transport_stream(sid: str, cursor: int = 0):
             position = cursor
             last_beat = time.monotonic()
             yield ": ok\n\n"
-            while not session.closed:
-                pending = session.since(position)
+            while True:
+                # More may arrive while these lines are on their way out.
+                head, pending = session.head, session.since(position)
                 if pending:
                     for text in pending:
                         yield f"data: {text}\n\n"
-                    position = session.head
+                    position = head
                     yield f": cursor {position}\n\n"
                     last_beat = time.monotonic()
                     continue
+                if session.closed:
+                    # A stream that just stops looks like a cut line, and the
+                    # page would go on asking for the rest of it.
+                    yield ": closed\n\n"
+                    return
                 session.wake.clear()
                 try:
                     await asyncio.wait_for(session.wake.wait(), timeout=1.0)
