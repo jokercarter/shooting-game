@@ -12,7 +12,6 @@
   if (!frame || !vitals || !window.MutationObserver) return;
 
   const TEXT = {childList: true, characterData: true, subtree: true};
-  const STYLE = {attributes: true, attributeFilter: ['style']};
   // game.js rewrites the HUD ten times a second, so skip writes that change nothing.
   function mark(node, name, value) {
     const next = value === null ? null : String(value);
@@ -55,14 +54,6 @@
       }, GHOST_HOLD_MS);
     }
     shownShare = share;
-  });
-
-  // ----- Energy: dim an ability the pilot cannot pay for yet -----
-  const energyFill = find('#energy-fill'), priced = document.querySelectorAll('.ability[data-cost]');
-  watch(energyFill, STYLE, () => {
-    const energy = Number.parseFloat(energyFill.style.width);
-    if (!Number.isFinite(energy)) return;
-    for (const tile of priced) mark(tile, 'short', energy < Number(tile.dataset.cost) ? '' : null);
   });
 
   // ----- Ammo: "12 / 60" becomes a large and a small number -----

@@ -32,6 +32,7 @@
   --bar:44px;--gap:10px;
   --tile:calc(var(--h)*4.3);
   --mini:clamp(112px,min(13.2vw,30vh),236px);
+  --map:calc(var(--mini)*var(--mini-scale,1));
 }
 
 /* ===== 2 Base =========================================================== */
@@ -143,7 +144,7 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
 .copy-room:hover{background:var(--face)}
 .copy-room b{color:var(--paper);letter-spacing:.06em}
 /* The long label introduces the button, then folds away; hover brings it back. */
-.copy-room span{overflow:hidden;max-width:10em;color:var(--sun-lit);animation:invite-fold .4s ease-in 14s forwards}
+.copy-room span{overflow:hidden;max-width:10em;text-overflow:ellipsis;color:var(--sun-lit);animation:invite-fold .4s ease-in 14s forwards}
 .copy-room:is(:hover,:focus-visible) span{animation:none}
 @keyframes invite-fold{to{max-width:0;margin-left:-.45em;opacity:0}}
 .kill-feed{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-height:0;width:max(150px,calc(15vw - var(--gap)));overflow:hidden}
@@ -194,7 +195,7 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
 .vitals:is([data-level="low"],[data-level="critical"]) .health-label::after{content:" LOW";content:" LOW" / "";color:var(--danger-lit)}
 
 /* ===== 8 Right rail ===================================================== */
-.minimap-panel{flex:none;width:calc(var(--mini)*var(--mini-scale,1));padding:.3em}
+.minimap-panel{flex:none;width:var(--map);padding:.3em}
 .minimap-heading{display:flex;justify-content:space-between;gap:.4em;padding:0 .2em .25em;color:var(--fog);font-size:max(11px,.9em);white-space:nowrap}
 #map-name{overflow:hidden;text-overflow:ellipsis}
 #pilot-count{color:var(--paper);font-variant-numeric:tabular-nums}
@@ -229,7 +230,7 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
 .upgrade-confirm:hover{background:#fccb63}
 .upgrade-confirm kbd{background:var(--ink);color:var(--paper);box-shadow:none;font-size:max(10px,.82em)}
 @keyframes points-in{from{opacity:.2;transform:translateX(var(--gap))}}
-.upgrade-box:has(#confirm-upgrade:disabled){width:calc(var(--mini)*var(--mini-scale,1));padding:.2em;border-color:var(--frame);overflow:hidden;animation:none}
+.upgrade-box:has(#confirm-upgrade:disabled){width:var(--map);padding:.2em;border-color:var(--frame);overflow:hidden;animation:none}
 .upgrade-box:has(#confirm-upgrade:disabled) .upgrade-points{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .upgrade-box:has(#confirm-upgrade:disabled) .upgrade-confirm{display:none}
 .upgrade-box:has(#confirm-upgrade:disabled) .upgrade-grid{grid-template-columns:repeat(8,minmax(0,1fr))}
@@ -310,16 +311,20 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
 /* The description is a tooltip; it stays in the button's accessible name. */
 .ability-copy small{position:absolute;left:50%;bottom:calc(100% + 4em);transform:translateX(-50%);padding:.35em .7em;border-radius:var(--cut-sm);background:var(--ink);color:var(--paper);font-size:max(11px,.92em);white-space:nowrap;opacity:0;pointer-events:none}
 .ability:is(:hover,:focus-visible) .ability-copy small{opacity:1}
-/* The whole dash tile is its cooldown bar: dark, filling, then lit. */
+/* The whole tile is its cooldown bar: dark, filling, then lit. */
 .cooldown{position:absolute;inset:0;overflow:hidden;border-radius:2px}
 .cooldown i{display:block;width:100%;height:100%;background:var(--fill);box-shadow:2px 0 0 var(--tone)}
-.ability:not([data-ability="dash"])::before{content:"";position:absolute;inset:0;border-radius:2px;background:var(--fill)}
-/* Not pressable right now: cooling down, or not enough energy. */
+/* Not pressable right now. The dash is back in a moment; shield and repair wait for
+   their cooldown or for energy, and say how many seconds that takes. */
 .ability:has(#dash-fill[style]:not([style*="width: 100%"])) .ico{opacity:.55}
-.ability[data-short]::before{opacity:0}
-.ability[data-short] .ico{opacity:.4}
-.ability[data-short] .ability-copy{color:var(--mist)}
-.ability:is([data-short],:has(#dash-fill[style]:not([style*="width: 100%"]))) kbd{background:#8d98a3;box-shadow:0 2px 0 #5d6772}
+.ability[data-wait] .ico{opacity:.22}
+.ability[data-wait]::after{
+  content:attr(data-wait);content:attr(data-wait) / "";position:absolute;z-index:1;inset:.62em 0 auto;
+  color:var(--tone);font:700 max(17px,1.75em)/24px var(--font-num);text-align:center;text-shadow:0 1px 0 var(--ink),0 0 6px var(--ink);
+}
+.ability[data-wait] .ability-copy b{color:var(--mist)}
+.ability[data-wait] .cooldown i{box-shadow:none}
+.ability:is([data-wait],:has(#dash-fill[style]:not([style*="width: 100%"]))) kbd{background:#8d98a3;box-shadow:0 2px 0 #5d6772}
 
 .replay-controls{display:flex;align-items:center;gap:8px;width:min(560px,calc(100vw - var(--gap)*2));padding:7px 9px;font-size:13px}
 .replay-controls button{padding:6px 11px 7px;white-space:nowrap}
@@ -352,6 +357,8 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
   background:var(--solid);color:var(--sun-lit);font:600 13px/1.3 var(--font-num);text-align:center;opacity:0;transform:translate(-50%,-6px);transition:opacity .18s,transform .18s;pointer-events:none;
 }
 .toast.show{opacity:1;transform:translate(-50%,0)}
+/* In a match it stays between the two rails, whatever the window. */
+.in-match .toast{max-width:clamp(180px,100% - 440px,420px)}
 
 /* ===== 11 Dialogs ======================================================= */
 .death-banner{position:absolute;z-index:6;left:50%;top:max(calc(var(--bar) + 44px),17%);transform:translateX(-50%);display:grid;gap:7px;width:max-content;max-width:min(400px,calc(100% - 24px));padding:16px 26px 17px;border-color:var(--danger);text-align:center;overflow-wrap:anywhere}
@@ -384,6 +391,7 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
 .match-result-row>b{color:var(--mist);text-align:center}
 .match-result-row:nth-child(1)>b{border-radius:var(--cut-sm);background:var(--sun-lit);color:var(--ink)}
 .match-result-row small{color:var(--fog);font-size:13px;font-variant-numeric:tabular-nums}
+.match-result-row i{font-style:normal}
 .match-result-row.me{background:var(--sun);color:var(--ink)}
 .match-result-row.me :is(b,small){color:var(--ink)}
 .map-vote{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:16px}
@@ -403,8 +411,9 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
   .map-vote,.match-result-actions{margin-top:11px}
 }
 
-.options-panel{position:absolute;z-index:22;top:calc(var(--bar) + 2px);right:var(--gap);display:grid;gap:2px;width:min(270px,calc(100% - var(--gap)*2));max-height:calc(100% - var(--bar) - 14px);padding:14px 16px 16px;overflow:auto}
-.options-panel .eyebrow{margin-bottom:6px}
+.options-panel{position:absolute;z-index:22;top:calc(var(--bar) + 2px);right:var(--gap);width:min(270px,calc(100% - var(--gap)*2));max-height:calc(100% - var(--bar) - 14px);padding:14px 16px 16px;overflow:auto}
+.options-panel .eyebrow{margin-bottom:8px}
+.options-list{display:grid;gap:2px}
 .options-panel label{display:flex;align-items:center;gap:10px;min-height:32px;color:var(--paper);font-size:14px;cursor:pointer}
 .options-panel input[type="checkbox"]{appearance:none;order:1;position:relative;flex:none;width:38px;height:22px;margin:0 0 0 auto;border:2px solid var(--frame);border-radius:var(--cut);background:var(--well);cursor:pointer;transition:background .12s}
 .options-panel input[type="checkbox"]::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:2px;background:var(--mist);transition:transform .12s,background .12s}
@@ -560,7 +569,8 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
 
 /* ===== 14 Small screens ================================================= */
 @media(max-width:760px),(max-height:480px){
-  .icon-button{width:34px;height:34px;justify-content:center;padding:0}
+  :root{--icon:34px}
+  .icon-button{width:var(--icon);height:var(--icon);justify-content:center;padding:0}
   .icon-button span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 }
 /* Too narrow to fit between vitals and weapon: replay controls sit above them. */
@@ -569,10 +579,32 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
   .overlay{background:linear-gradient(rgb(10 14 19/.3),rgb(10 14 19/.7) 34%)}
   .lobby-card{grid-template-columns:minmax(0,1fr);padding:calc(var(--bar) + 14px) 16px 28px}
 }
+/* A low window, and most laptops have one: while points wait, their counter shares a
+   row with the button. Lower still, the map gives up its captions meanwhile, and with
+   room to the side the stats take two columns. */
+@media(max-height:699px){
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)){grid-template-columns:fit-content(45%) minmax(0,1fr);gap:.2em .5em;padding:.25em}
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)) .upgrade-grid{grid-area:2/1/3/3}
+  .upgrade-confirm{white-space:normal}
+  .hud-live .upgrade-points::after{display:none}
+}
+@media(min-height:600px) and (max-height:699px) and (min-width:601px){
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)){width:max(18em,var(--mini))}
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)) .upgrade-grid{gap:1px}
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)) .upgrade-grid button{padding-block:.14em .2em}
+}
+@media(max-height:619px),(max-height:659px) and (min-width:1400px){
+  .minimap-panel:has(~.upgrade-box #confirm-upgrade:not(:disabled)) :is(.minimap-heading,.mini-rows){display:none}
+}
+@media(max-height:599px) and (min-width:500px),(max-height:480px){
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)){width:min(20em,100%)}
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)) .upgrade-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 /* Phones. Thumbs rest in the lower corners, so everything to read moves to the
    top and the lower right keeps only what is tapped. */
 @media(max-width:600px),(max-height:480px){
-  :root{--gap:8px;--tile:50px}
+  /* --rack: how high the weapon tiles can get. Nothing else reaches that far down. */
+  :root{--gap:8px;--tile:50px;--rack:90px}
   /* The bar is a plain row here: its pieces push each other, never overlap. */
   .match-state{position:static;transform:none;padding:3px 10px 4px;column-gap:6px}
   #state-label{font-size:11px;letter-spacing:.04em}
@@ -584,9 +616,15 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
   .weapon-readout{position:absolute;top:calc(100% + var(--gap));height:var(--tile);margin:0;align-content:center}
   .loadout-panel{margin-top:auto}
   .replay-controls{margin-bottom:calc(44px + var(--gap)*1.5)}
+  .weapon-list{gap:3px}
   .weapon-list .weapon-slot.weapon-slot{width:44px;height:44px}
-  .kill-feed{width:min(190px,46vw)}
+  /* Eight weapons or more: all fourteen fit two rows upright, one sideways. */
+  .weapon-list:has(.weapon-slot:nth-child(8)){gap:2px}
+  .weapon-list:has(.weapon-slot:nth-child(8)) .weapon-slot.weapon-slot{width:37px}
+  /* A line without room is left out, not cut: it wraps into a column far outside. */
+  .kill-feed{flex-flow:column wrap;align-content:flex-start;column-gap:100vw;width:min(190px,46vw)}
   .feed-item:nth-child(n+4){display:none}
+  .minimap-panel:has(~.upgrade-box #confirm-upgrade:not(:disabled)) .minimap-heading{display:none}
   .copy-room span{animation-delay:5s}
 }
 @media(max-width:600px) and (min-height:481px){
@@ -594,50 +632,56 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
      weapon readout beside the abilities in the last row. */
   .match-state{margin-right:auto}
   .brand>span:last-child{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
-  .hud-left{top:calc(var(--bar) + 2px)}
-  .hud-left .vitals{order:-1;width:min(17em,100vw - var(--mini)*var(--mini-scale,1) - var(--gap)*3);margin:0}
+  /* --side: the right column, as wide as the map or the open stat list. */
+  :root{--side:max(var(--h)*11.5,var(--map))}
+  /* The left column ends above the pilot, who stands just below the middle. */
+  .hud-left{top:calc(var(--bar) + 2px);bottom:50%}
+  .hud-left .vitals{order:-1;width:min(17em,100vw - var(--side) - var(--gap)*3);margin:0}
   .tally{display:flex;flex-wrap:wrap;gap:0 .6em;padding:.1em .7em .2em}
-  .hud-left :is(.tally,.copy-room){max-width:calc(100vw - var(--mini)*var(--mini-scale,1) - var(--gap)*3)}
+  .hud-left :is(.tally,.copy-room){max-width:calc(100vw - var(--side) - var(--gap)*3)}
   .tally b{font-size:1.3em}
-  .hud-left .chat{margin-bottom:calc(var(--tile)*2 + var(--gap)*3)}
   .weapon-readout{left:0;min-width:0;width:calc(100% - var(--tile)*3 - var(--gap)*3);padding:.2em .6em .3em}
-  .death-banner{top:auto;bottom:calc(var(--tile)*2 + var(--gap)*4)}
-  /* Below the pilot: clear of the feed, the open stat list and the banner. */
-  .toast{top:60%}
+  /* In a replay it stays above the controls; for a match see below. */
+  .death-banner{top:auto;bottom:calc(var(--tile)*3 + var(--gap)*3)}
+  /* Between the pilot and the rack, and beside the stat list while that is open. */
+  .in-match .toast{top:auto;bottom:calc(var(--tile) + var(--gap)*3 + var(--rack));max-width:240px}
+  .arena-frame:has(#confirm-upgrade:not(:disabled)) .toast.toast{left:var(--gap);max-width:calc(100% - var(--side) - var(--gap)*3);transform:none}
 }
 @media(max-height:480px){
-  /* Sideways: score and vitals form one strip along the top left. */
+  /* Sideways: score and vitals form one strip along the top left, up to the clock. */
+  :root{--rack:44px;--rest:340px}
   .match-state{margin-left:auto}
   .topbar-actions{margin-left:0}
-  .hud-left{display:grid;grid-template:auto auto auto 1fr/auto auto;justify-content:start;align-items:start}
-  .hud-left .vitals{grid-area:1/2;align-self:stretch;align-content:center;width:min(19em,100vw - 390px);margin:0;padding:.25em .6em .35em;gap:.2em .6em}
+  .hud-left{display:grid;grid-template:auto auto minmax(0,1fr) auto/auto auto;justify-content:start;align-items:start;bottom:calc(var(--tile) + var(--gap)*3 + var(--rack))}
+  .hud-left .vitals{grid-area:1/2;align-self:stretch;align-content:center;width:min(19em,100vw - var(--rest) - var(--icon)*2);margin:0;padding:.25em .6em .35em;gap:.2em .6em}
   .hud-left :is(.copy-room,.kill-feed,.chat){grid-column:1/-1;justify-self:start}
-  .hud-left .chat{align-self:end}
+  .kill-feed{height:100%}
   .tally{align-content:center;height:100%}
   .health{flex:1 1 40%}
   .health-label{display:none}
   #health-number{font-size:1.7em}
   .hud-live #health-number::before{font-size:calc(var(--h)*1.7)}
-  .weapon-readout{left:50%;transform:translateX(-50%)}
-  /* Points to spend: counter and confirm share a row, stats take two columns. */
-  .upgrade-box:not(:has(#confirm-upgrade:disabled)){grid-template-columns:fit-content(45%) minmax(0,1fr);width:20em;gap:.2em .5em;padding:.25em}
-  .upgrade-box:not(:has(#confirm-upgrade:disabled)) .upgrade-grid{grid-area:2/1/3/3;grid-template-columns:repeat(2,minmax(0,1fr))}
-  .hud-live .upgrade-points::after{display:none}
-  .minimap-panel:has(~.upgrade-box #confirm-upgrade:not(:disabled)) .minimap-heading{display:none}
+  /* Bottom centre, or as close to it as the abilities allow. A toast takes the
+     place of the weapon readout for its moment: nowhere else is always free. */
+  .weapon-readout{left:min(50%,100% - var(--tile)*3 - var(--gap)*3 - 8.5em);max-width:17em;transform:translateX(-50%)}
+  .in-match .toast{top:auto;bottom:var(--gap);left:min(50%,100% - var(--tile)*3 - var(--gap)*4 - 124px);display:grid;align-content:center;min-height:var(--tile);max-width:248px}
+  .arena-frame:has(.toast.show) .weapon-readout{visibility:hidden}
   .match-result{width:min(760px,calc(100% - 20px));padding:14px 18px 16px}
   .match-result h2{font-size:23px}
   .match-result-subtitle{margin-bottom:7px}
   .match-result-rows{gap:2px}
   .match-result-row{padding:2px 10px 3px 6px;font-size:13px}
   .match-result:not(.hidden){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:center}
-  .death-banner{top:calc(var(--bar) + 32px);padding:10px 20px 11px}
-  .toast{top:calc(var(--bar) + 36px)}
+  /* Wide and low: the headline on the left, what happened beside it. */
+  .death-banner{top:calc(var(--bar) + 32px);grid-template-columns:auto minmax(0,1fr);align-items:center;gap:3px 18px;max-width:min(760px,calc(100% - var(--gap)*2));padding:10px 18px 11px;text-align:left}
+  .death-banner b{grid-row:1/3;white-space:nowrap}
+  .replay-mode #death-status{display:none}
   .scoreboard{top:calc(var(--bar) + 4px);max-height:calc(100% - var(--bar) - 10px);padding:9px 14px 11px}
   .scoreboard .eyebrow{margin-bottom:4px}
   .score-row{padding-block:2px;font-size:13px}
-  .options-panel{display:block;columns:2;column-gap:26px;width:min(540px,calc(100% - var(--gap)*2));padding-block:11px 12px}
-  .options-panel .eyebrow{column-span:all}
-  .options-panel>*{break-inside:avoid}
+  .options-panel{width:min(540px,calc(100% - var(--gap)*2));padding-block:11px 12px}
+  .options-list{display:block;columns:2;column-gap:26px}
+  .options-list>*{break-inside:avoid}
   #review-guide{width:100%}
   /* The name and the button fit the first screen: one-line title, no tags. */
   .lobby-card{padding:calc(var(--bar) + 8px) 20px 20px}
@@ -646,8 +690,57 @@ body:not(.in-match) .hud{visibility:hidden;opacity:0}
   .lobby-title h1 br{display:none}
   .lobby-panel{padding-top:12px}
 }
+/* Sideways with room to the side: three columns of stats are lower still. */
+@media(max-height:480px) and (min-width:660px){
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)){width:26em}
+  .upgrade-box:not(:has(#confirm-upgrade:disabled)) .upgrade-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+/* Lower than most phones: the map makes way for the open stat list. */
+@media(max-height:359px),(max-height:480px) and (max-width:659px){
+  .minimap-panel:has(~.upgrade-box #confirm-upgrade:not(:disabled)){display:none}
+}
+@media(max-height:299px),(max-height:330px) and (max-width:567px){.minimap-heading{display:none}}
+/* The larger map is for windows with height to spare. */
+@media(max-height:359px),(min-height:481px) and (max-height:599px){:root{--map:calc(var(--mini)*min(var(--mini-scale,1),1))}}
+@media(max-height:799px){.minimap-panel:has(~.upgrade-box #confirm-upgrade:not(:disabled)){width:calc(var(--mini)*min(var(--mini-scale,1),1))}}
+/* Down: aiming, dashing and switching have to wait, so on a small screen the banner
+   takes the place of those controls. The stat list stays in reach: now there is time. */
+@media(max-width:760px),(max-height:480px){
+  body:not(.replay-mode) .arena-frame:has(.death-banner:not(.hidden)) :is(.loadout-panel,.ability-stack,.weapon-readout){visibility:hidden}
+  body:not(.replay-mode) .death-banner{top:auto;bottom:var(--gap)}
+}
+@media(min-width:761px) and (min-height:481px){.death-banner{max-width:min(400px,100% - var(--h)*36 - var(--gap)*4)}}
+@media(min-width:601px) and (max-width:760px) and (min-height:481px){
+  body:not(.replay-mode) .death-banner{left:auto;right:var(--gap);max-width:min(400px,100% - var(--h)*19 - var(--gap)*3);transform:none}
+}
+@media(max-width:600px),(max-height:480px){
+  .death-banner small:last-child{display:none}
+  .arena-frame:has(.death-banner:not(.hidden)) .toast.toast{bottom:calc(var(--tile) + var(--gap)*3 + var(--rack) + 30px)}
+}
+/* Sideways a toast then covers the feed for its moment. */
+@media(max-height:480px){
+  .arena-frame:has(.death-banner:not(.hidden)) .toast.toast{left:var(--gap);bottom:calc(var(--tile) + var(--gap)*3 + var(--rack));max-width:min(248px,50% - var(--gap)*2);transform:none}
+  .arena-frame:has(.toast.show):has(.death-banner:not(.hidden)) .kill-feed{visibility:hidden}
+}
+@media(max-height:480px) and (max-width:699px),(max-width:359px){.copy-room span{display:none}}
+@media(max-height:480px) and (max-width:699px){.death-banner b{font-size:20px}}
+/* Results: a whole name says more than kills and downs. */
+@media(max-width:479px),(max-height:480px) and (max-width:759px){
+  .match-result-row i{display:none}
+  .map-vote-button{padding-inline:3px}
+}
+/* Too narrow for the whole strip: the clock keeps only its light and its time, and
+   the score makes way for the open stat list. The full rack takes two rows here. */
+@media(max-height:480px) and (max-width:567px){
+  :root{--rack:78px;--rest:254px}
+  .perf-label.perf-label{display:none}
+  .match-state #state-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .arena-frame:has(#confirm-upgrade:not(:disabled)) .tally{display:none}
+  .weapon-list:has(.weapon-slot:nth-child(8)) .weapon-slot.weapon-slot{height:37px}
+}
 @media(pointer:coarse){
-  .icon-button{width:40px;height:40px}
+  :root{--icon:40px}
+  .icon-button{width:var(--icon);height:var(--icon)}
   .options-panel label{min-height:42px}
 }
 

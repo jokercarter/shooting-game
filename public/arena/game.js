@@ -16,11 +16,13 @@
     const oldW=W,oldH=H;H=Math.sqrt(VIEW_AREA*tall/wide);W=VIEW_AREA/H;
     mouse.x*=W/oldW;mouse.y*=H/oldH;
     // What the panels take on each side (CSS px, as in game.css), in world px. The
-    // outermost tiles leave 66 above a pilot, 98 below and 96 to the right.
+    // outermost tiles leave 66 above a pilot, 98 below and 96 to the right. A second
+    // row of weapons counts along the lower edge only; elsewhere the view stays put.
     const upright=wide<=600&&tall>480,flat=tall<=480,unit=W/wide/CAMERA_ZOOM;
-    const above=(upright?206:flat?110:0)*unit,below=(upright||flat?120:0)*unit;
+    const above=(upright?220:flat?110:0)*unit,below=(upright||flat?120:0)*unit;
+    const secondRow=upright||flat?Math.max(0,document.querySelector('#weapon-list').offsetHeight-44)*unit:0;
     phoneShift=upright?(above-below)/2:0;phoneTop=Math.max(0,above-66);
-    phoneBottom=Math.max(0,below-98);phoneRight=Math.max(0,(flat?136:0)*unit-96);
+    phoneBottom=Math.max(0,below+secondRow-98);phoneRight=Math.max(0,(flat?136:0)*unit-96);
     let scale=Math.min(2.5,Math.max(1,window.devicePixelRatio||1))*[1,.8,.66,.66][quality.level];
     scale*=Math.min(1,Math.sqrt(MAX_BACKING/(wide*tall*scale*scale)));
     const width=Math.max(1,Math.round(wide*scale)),height=Math.max(1,Math.round(tall*scale));
@@ -55,7 +57,7 @@
     health: document.querySelector('#health-fill'), healthNumber: document.querySelector('#health-number'), armor: document.querySelector('#armor-fill'), energy: document.querySelector('#energy-fill'),
     score: document.querySelector('#score'), kills: document.querySelector('#kills'),
     deaths: document.querySelector('#deaths'), timer: document.querySelector('#timer'),
-    dash: document.querySelector('#dash-fill'), weapon: document.querySelector('#weapon-name'),
+    dash: document.querySelector('#dash-fill'), slowAbilities: [...document.querySelectorAll('.ability:not([data-ability="dash"])')], weapon: document.querySelector('#weapon-name'),
     ammo: document.querySelector('#ammo'), info: document.querySelector('#weapon-info'), reloadStatus: document.querySelector('#reload-status'), reloadFill: document.querySelector('#reload-fill'), reloadLabel: document.querySelector('#reload-label'),
     upgradePoints: document.querySelector('#upgrade-points'),
     confirmUpgrade: document.querySelector('#confirm-upgrade'),
@@ -83,7 +85,7 @@
   let cameraX=W/2,cameraY=H/2,spectatorTarget=null,spectatorId=null;
   let cameraShake=0, screenShake=0, explosionFlash=0, damageFlash=0, hitConfirm=0, killConfirm=0, weaponRecoil=new Map(), cameraKickX=0, cameraKickY=0, ownDeathAt=0;
   let drawCostMs=0, drawFrameMs=0, terrainBuilds=0;
-  let debugProjectiles=[], projectiles=[], pickups=[], pickupSpawns=[], resources=[], resourceSpawns=[], previousProjectileIds=new Set(), projectileTrails=new Map(), particles=[], rings=[], muzzles=[], damageNumbers=[], started=false;
+  let debugProjectiles=[], projectiles=[], pickups=[], pickupSpawns=[], resources=[], resourceSpawns=[], previousProjectileIds=new Set(), projectileTrails=new Map(), particles=[], rings=[], muzzles=[], briefShots=[], damageNumbers=[], started=false;
   let flags={}, teamScores={'0':0,'1':0}, winner=null;
   let selectedMap='tidal', selectedMode='normal', selectedSkin='wayfinder', selectedUpgrade='vitality', last=0, stateAt=0, stateIntervalMs=50, stateJitter=4, startedAt=0, dashReadyAt=0, inputTimer, inputIntervalMs=25, pingTimer, roomTimer, toastTimer, reconnectTimer=null, reconnectAttempts=0, intentionalSocketClose=false;
   let latestFeedId=0, rackSignature='', lastHudAt=0, fpsFrames=0, fpsWindowAt=performance.now(), fpsValue=0, pingValue=0, resultShown=false, stateMsgs=0, stateRate=0;
@@ -221,7 +223,7 @@
   }
 
   const testReconnectMode=new URLSearchParams(location.search).has('test-reconnect');
-  const PRIVATE_PLAYER_FIELDS=['id','energy','owned_weapons','upgrades','ammo','level','xp','xp_to_next','xp_start','stat_points','hit_feedback','death_feedback'];
+  const PRIVATE_PLAYER_FIELDS=['id','energy','abilities','owned_weapons','upgrades','ammo','level','xp','xp_to_next','xp_start','stat_points','hit_feedback','death_feedback'];
   function privatePlayerFields(player){
     if(!player)return null;
     const fields={};for(const key of PRIVATE_PLAYER_FIELDS)if(Object.prototype.hasOwnProperty.call(player,key))fields[key]=player[key];
@@ -341,7 +343,7 @@
       debugProjectiles.push(shot);return shot;
     };
     window.__morrowTestSpawnArc=opts=>window.__morrowTestSpawnProjectile({weapon:'rapid_lobber',...opts,kind:'arc'});
-    window.__morrowTestClear=()=>{debugProjectiles.length=0;muzzles.length=0;rings.length=0;particles.length=0};
+    window.__morrowTestClear=()=>{debugProjectiles.length=0;muzzles.length=0;briefShots.length=0;rings.length=0;particles.length=0};
     window.__morrowTestProject=(x,y)=>{
       // Normalised viewport position of a world point, for labelling captures.
       const nx=((x-cameraX)*CAMERA_ZOOM+W/2)/W,ny=((y-cameraY)*CAMERA_ZOOM+H/2)/H,r=canvas.getBoundingClientRect();
@@ -355,7 +357,7 @@
       const key=opts.weapon||'pulse',w=weapons[key]||{},dir=finite(opts.dir,0),life=finite(opts.life,900);
       muzzles.push({x:finite(opts.x,cameraX),y:finite(opts.y,cameraY),vx:Math.cos(dir)*120,vy:Math.sin(dir)*120,kind:key,life,max:life,color:w.color||opts.color});
     };
-    window.__morrowTestRenderState=()=>({canvas_width:canvas.width,canvas_height:canvas.height,view:[W,H],quality:quality.level,dpr:window.devicePixelRatio,resource_spawns:resourceSpawns.length,resources:resources.length,screen_shake:screenShake,camera_shake:cameraShake,camera_kick:[Math.round(cameraKickX),Math.round(cameraKickY)],explosion_flash:explosionFlash,hit_confirm:hitConfirm,kill_confirm:killConfirm,rings:rings.length,particles:particles.length,smoke:particles.filter(p=>p.smoke).length,low_effects:displaySettings.lowEffects,draw_ms:Math.round(drawCostMs*100)/100,terrain_builds:terrainBuilds,walk:{on:walk.on,x:walk.x,y:walk.y,off:Math.hypot(walk.offX,walk.offY),jitter:stateJitter}});
+    window.__morrowTestRenderState=()=>({canvas_width:canvas.width,canvas_height:canvas.height,view:[W,H],quality:quality.level,dpr:window.devicePixelRatio,resource_spawns:resourceSpawns.length,resources:resources.length,screen_shake:screenShake,camera_shake:cameraShake,camera_kick:[Math.round(cameraKickX),Math.round(cameraKickY)],explosion_flash:explosionFlash,hit_confirm:hitConfirm,kill_confirm:killConfirm,muzzles:muzzles.map(({x,y,kind})=>({x,y,kind})),recoil:[...weaponRecoil.keys()],brief:briefShots.length,rings:rings.length,particles:particles.length,smoke:particles.filter(p=>p.smoke).length,low_effects:displaySettings.lowEffects,draw_ms:Math.round(drawCostMs*100)/100,terrain_builds:terrainBuilds,walk:{on:walk.on,x:walk.x,y:walk.y,off:Math.hypot(walk.offX,walk.offY),jitter:stateJitter}});
     window.__morrowTestWalk=()=>{const p=localPlayer(),at=p&&renderPoint(p);return p?{at:performance.now(),frame:frameNo,frameAt,shown:at,server:{x:p.x,y:p.y},on:walk.on,off:Math.hypot(walk.offX,walk.offY),silent:performance.now()-stateAt}:null};
     window.__morrowTestBlocked=(x,y)=>blocked(x,y);
     window.__morrowTestTriggerExplosion=({x,y,blast=72}={})=>{
@@ -499,9 +501,9 @@
   function clearStage(){walk.on=false;motion.clear();ghosts=[];remains=[];scorches=[];window.MorrowAudio?.setAmbience(started?map:null)}
   function resetLobbyHud(){
     players=[];previousPlayers=new Map();projectiles=[];pickups=[];pickupSpawns=[];resources=[];resourceSpawns=[];flags={};teamScores={'0':0,'1':0};winner=null;spectatorId=null;spectatorTarget=null;spectatorMode=false;privatePlayer=null;privateVotedMap=null;lastStateMessage=null;
-    particles=[];rings=[];muzzles=[];damageNumbers=[];projectileTrails.clear();previousProjectileIds.clear();weaponRecoil.clear();cameraShake=0;screenShake=0;explosionFlash=0;damageFlash=0;hitConfirm=0;killConfirm=0;cameraKickX=0;cameraKickY=0;clearStage();rackSignature='';
+    particles=[];rings=[];muzzles=[];briefShots=[];damageNumbers=[];projectileTrails.clear();previousProjectileIds.clear();weaponRecoil.clear();cameraShake=0;screenShake=0;explosionFlash=0;damageFlash=0;hitConfirm=0;killConfirm=0;cameraKickX=0;cameraKickY=0;clearStage();rackSignature='';
     document.querySelector('#weapon-list')?.replaceChildren();
-    ui.health.style.width='100%';ui.healthNumber.textContent='100 / 100';if(ui.armor)ui.armor.style.width='0%';if(ui.energy)ui.energy.style.width='100%';ui.score.textContent='0000';ui.kills.textContent='0';ui.deaths.textContent='0';ui.timer.textContent='00:00';ui.dash.style.width='100%';ui.upgradePoints.textContent='Stat points 0 · +2 per level · Space to confirm';ui.confirmUpgrade.disabled=true;ui.weapon.textContent='PULSE NEEDLE';ui.ammo.textContent='∞';ui.info.textContent='BOLT / 28 DMG';ui.reloadStatus?.classList.add('hidden');ui.reloadStatus?.classList.remove('empty');if(ui.reloadFill)ui.reloadFill.style.setProperty('--reload-progress','0%');if(ui.reloadLabel)ui.reloadLabel.textContent='0.0s';ui.pilotCount.textContent='1 / '+roomCapacity;ui.mapName.textContent=(maps[selectedMap]?.name||selectedMap||'MOSSWOOD').split(' ')[0].toUpperCase();ui.deathBanner.classList.add('hidden');ui.matchResult?.classList.add('hidden');ui.copyRoom.classList.add('hidden');if(ui.levelBadge)ui.levelBadge.textContent='LV 1';if(ui.xpFill)ui.xpFill.style.width='0%';if(ui.xpLabel)ui.xpLabel.textContent='0 / 60 XP';
+    ui.health.style.width='100%';ui.healthNumber.textContent='100 / 100';if(ui.armor)ui.armor.style.width='0%';if(ui.energy)ui.energy.style.width='100%';ui.score.textContent='0000';ui.kills.textContent='0';ui.deaths.textContent='0';ui.timer.textContent='00:00';ui.dash.style.width='100%';syncAbilities();ui.upgradePoints.textContent='Stat points 0 · +2 per level · Space to confirm';ui.confirmUpgrade.disabled=true;ui.weapon.textContent='PULSE NEEDLE';ui.ammo.textContent='∞';ui.info.textContent='BOLT / 28 DMG';ui.reloadStatus?.classList.add('hidden');ui.reloadStatus?.classList.remove('empty');if(ui.reloadFill)ui.reloadFill.style.setProperty('--reload-progress','0%');if(ui.reloadLabel)ui.reloadLabel.textContent='0.0s';ui.pilotCount.textContent='1 / '+roomCapacity;ui.mapName.textContent=(maps[selectedMap]?.name||selectedMap||'MOSSWOOD').split(' ')[0].toUpperCase();ui.deathBanner.classList.add('hidden');ui.matchResult?.classList.add('hidden');ui.copyRoom.classList.add('hidden');if(ui.levelBadge)ui.levelBadge.textContent='LV 1';if(ui.xpFill)ui.xpFill.style.width='0%';if(ui.xpLabel)ui.xpLabel.textContent='0 / 60 XP';
   }
   function formatReplayTime(milliseconds){
     const total=Math.max(0,Math.floor(milliseconds/1000)),minutes=Math.floor(total/60),seconds=String(total%60).padStart(2,'0');
@@ -702,7 +704,7 @@
       const row=document.createElement('div');row.className='match-result-row'+(player.id===id?' me':'');
       const rank=document.createElement('b');rank.textContent=String(index+1).padStart(2,'0');
       const name=document.createElement('span');name.textContent=(player.is_bot?'✳ ':'')+player.name;
-      const stats=document.createElement('small');stats.textContent=player.score+' pts · '+player.kills+' kills · '+player.deaths+' downs';
+      const stats=document.createElement('small'),more=document.createElement('i');more.textContent=' · '+player.kills+' kills · '+player.deaths+' downs';stats.append(player.score+' pts',more);
       row.append(rank,name,stats);ui.matchResultRows.append(row);
     });
     ui.matchResult.classList.remove('hidden');
@@ -775,6 +777,7 @@
         copy.append(name,ammo);button.append(slot,icon,copy);
         button.addEventListener('click',()=>chooseWeapon(key));list.append(button);
       });
+      fitCanvas();
     }
     for(const button of list.querySelectorAll('.weapon-slot')){
       const key=button.dataset.weapon,ammo=player.ammo?.[key];
@@ -800,7 +803,7 @@
         freshRound=true;
         privatePlayer=null;privateVotedMap=null;latestFeedId=0;lastHitId=null;ownDeathAt=0;
         clearTimeout(damageTimer);ui.damageDirection.classList.add('hidden');
-        projectileTrails.clear();previousProjectileIds.clear();projectiles=[];particles=[];rings=[];damageNumbers=[];dashReadyAt=0;
+        projectileTrails.clear();previousProjectileIds.clear();projectiles=[];briefShots=[];particles=[];rings=[];damageNumbers=[];dashReadyAt=0;
         ui.state.textContent=liveLabel();toast('New match · Levels and upgrades reset');
       }
       roundNumber=message.round_number;
@@ -851,7 +854,7 @@
     if(located)checkWalk();
     const previousMe=previousHealth.get(id);
     if(me?.dead&&!previousMe?.dead)ownDeathAt=performance.now();
-    const spent=spentShots(message.projectiles||[]);
+    const spent=[...spentShots(message.projectiles||[]),...(message.spent||[])];
     creditHits(message.projectiles||[],spent,previousHealth,me);
     if(me&&previousMe&&me.kills>previousMe.kills){killConfirm=1;triggerCameraShake(3);sfx('kill',{own:true})}
     for(const player of players){
@@ -869,20 +872,8 @@
       const style=bullet.weapon||bullet.kind||'pulse';
       let trail=projectileTrails.get(bullet.id);
       if(!trail){
-        // Your shots leave the gun where you see it, then settle on their true line.
-        const own=bullet.owner===id&&walk.on&&me&&Number.isFinite(me.x),sx=own?walk.x+walk.offX-me.x:0,sy=own?walk.y+walk.offY-me.y:0;
-        trail={points:[],born:performance.now(),kind:style,sx,sy};
+        trail={points:[],born:performance.now(),kind:style,...leaveGun(bullet,me,fired)};
         projectileTrails.set(bullet.id,trail);
-        weaponRecoil.set(bullet.owner,Math.max(weaponRecoil.get(bullet.owner)||0,recoilFor(bullet.kind||style)));
-        const speed=Math.hypot(bullet.vx,bullet.vy)||1,ux=bullet.vx/speed,uy=bullet.vy/speed;
-        const owner=players.find(p=>p.id===bullet.owner);
-        const mx=sx+(owner&&Number.isFinite(owner.x)?owner.x+ux*40:bullet.x-ux*5);
-        const my=sy+(owner&&Number.isFinite(owner.y)?owner.y+uy*40+3:bullet.y-uy*5);
-        // One flash and one report per trigger pull, however many pellets fly.
-        if(!fired.has(bullet.owner)){
-          fired.add(bullet.owner);muzzles.push({x:mx,y:my,vx:bullet.vx,vy:bullet.vy,kind:style,life:85,max:85,color:bullet.color});
-          sfx('shot',{x:mx,y:my,weapon:style,kind:bullet.kind,own:bullet.owner===id});
-        }
       }
       const old=oldBullets.get(bullet.id);
       const jump=old&&Number.isFinite(old.x)&&Number.isFinite(old.y)
@@ -899,6 +890,9 @@
       trail.points.push({x:bullet.x,y:bullet.y,at:now});
       if(trail.points.length>9)trail.points.shift();
     }
+    // Into a wall or a rival at arm's length: such a shot was over before any state
+    // could show it. Fire it now, and leave it for a moment where it ended.
+    for(const shot of message.spent||[]){leaveGun(shot,me,fired);if(!shot.blast)briefShots.push({...shot,until:now+70})}
     for(const old of spent){
       spawnImpact(old);projectileTrails.delete(old.id);
       if(old.blast)sfx('explosion',{x:old.x,y:old.y,weapon:old.weapon,kind:old.kind,strength:old.blast/70});
@@ -927,6 +921,23 @@
     previousProjectileIds=nextIds;projectiles=message.projectiles||[];pickups=message.pickups||[];pickupSpawns=nextSpawns;resources=message.resources||[];resourceSpawns=nextResourceSpawns;stateAt=arrived;
     updateFeed(message.feed);
   }
+  // What everybody notices when a gun goes off: the kick, the flash and the noise.
+  function leaveGun(bullet,me,fired){
+    const style=bullet.weapon||bullet.kind||'pulse';
+    // Your shots leave the gun where you see it, then settle on their true line.
+    const own=bullet.owner===id&&walk.on&&me&&Number.isFinite(me.x),sx=own?walk.x+walk.offX-me.x:0,sy=own?walk.y+walk.offY-me.y:0;
+    weaponRecoil.set(bullet.owner,Math.max(weaponRecoil.get(bullet.owner)||0,recoilFor(bullet.kind||style)));
+    const speed=Math.hypot(bullet.vx,bullet.vy)||1,ux=bullet.vx/speed,uy=bullet.vy/speed;
+    const owner=players.find(p=>p.id===bullet.owner);
+    const mx=sx+(owner&&Number.isFinite(owner.x)?owner.x+ux*40:bullet.x-ux*5);
+    const my=sy+(owner&&Number.isFinite(owner.y)?owner.y+uy*40+3:bullet.y-uy*5);
+    // One flash and one report per trigger pull, however many pellets fly.
+    if(!fired.has(bullet.owner)){
+      fired.add(bullet.owner);muzzles.push({x:mx,y:my,vx:bullet.vx,vy:bullet.vy,kind:style,life:85,max:85,color:bullet.color});
+      sfx('shot',{x:mx,y:my,weapon:style,kind:bullet.kind,own:bullet.owner===id});
+    }
+    return{sx,sy};
+  }
   // Shots that left the stream since the last snapshot, moved to where they ended.
   function spentShots(current){
     const alive=new Set(current.map(shot=>shot.id));
@@ -944,12 +955,10 @@
       const x=Number.isFinite(player.x)?player.x:old.x,y=Number.isFinite(player.y)?player.y:old.y,damage=Math.max(0,Math.round(old.hp-player.hp)),own=player.id===id;
       if(own){damageFlash=Math.min(.8,damageFlash+.22+damage/130);triggerCameraShake(Math.min(9,2.4+damage*.12));sfx('hurt',{own:true,strength:Math.min(1.5,damage/40)})}
       if(!Number.isFinite(x)||!Number.isFinite(y)||damage<1)continue;
-      const shot=landed.find(s=>s.victim===player.id||s.blast&&Math.hypot(x-s.x,y-s.y)<s.blast+24)
+      const shot=landed.find(s=>s.victim===player.id||s.hits?.includes(player.id)||s.blast&&Math.hypot(x-s.x,y-s.y)<s.blast+24)
         // Piercing rounds and beams outlive the hit.
         ||current.find(s=>s.owner!==player.id&&Math.hypot(x-s.x,y-s.y)<70);
-      // Point-blank shots can be born and spent between two snapshots.
-      const aim=motion.get(id)?.a||0,close=!shot&&!own&&me&&!me.dead&&mouse.down&&Math.hypot(x-me.x,y-me.y)<260&&Math.cos(Math.atan2(y-me.y,x-me.x)-aim)>.94;
-      const mine=!own&&(shot?.owner===id||close);
+      const mine=!own&&shot?.owner===id;
       motionOf(player.id).hitAt=now;burst(x,y-8,'#ff8a72',displaySettings.lowEffects?2:6);
       if(mine){hitConfirm=1;sfx('hit',{own:true,x,y,strength:Math.min(1.5,damage/40)})}
       if(displaySettings.lowEffects)continue;
@@ -1065,7 +1074,7 @@
       cancelAnimationFrame(animationFrameId);animationFrameId=null;clearInterval(pingTimer);
       id=message.id;spectatorMode=Boolean(message.spectator);renderProfileCard(message.profile);maps=message.maps||{};weapons=message.weapons||{};map=message.map||'tidal';room=message.room;
       privatePlayer=null;privateVotedMap=Object.prototype.hasOwnProperty.call(message,'voted_map')?message.voted_map:null;lastStateMessage=null;
-      winner=null;resultShown=false;pingValue=0;damageFlash=0;hitConfirm=0;cameraKickX=0;cameraKickY=0;spectatorId=null;replayFrames=[];ui.matchResult?.classList.add('hidden');cameraShake=0;screenShake=0;explosionFlash=0;weaponRecoil.clear();projectileTrails.clear();previousProjectileIds.clear();projectiles=[];particles=[];rings=[];muzzles=[];damageNumbers=[];resources=[];resourceSpawns=[];players=[];
+      winner=null;resultShown=false;pingValue=0;damageFlash=0;hitConfirm=0;cameraKickX=0;cameraKickY=0;spectatorId=null;replayFrames=[];ui.matchResult?.classList.add('hidden');cameraShake=0;screenShake=0;explosionFlash=0;weaponRecoil.clear();projectileTrails.clear();previousProjectileIds.clear();projectiles=[];particles=[];rings=[];muzzles=[];briefShots=[];damageNumbers=[];resources=[];resourceSpawns=[];players=[];
       privatePlayer=privatePlayerFields((message.players||[]).find(player=>player.id===id));
       started=true;document.body.classList.toggle('spectator-mode',spectatorMode);document.body.classList.add('in-match');startedAt=last=fpsWindowAt=performance.now();fpsFrames=stateMsgs=0;quality.restUntil=Math.max(quality.restUntil,startedAt+3000);latestFeedId=0;clearStage();warmSprites();applyState(message);
       ui.start.classList.add('hidden');ui.copyRoom.classList.toggle('hidden',spectatorMode);
@@ -1160,6 +1169,15 @@
     if((localPlayer()?.stat_points??localPlayer()?.skill_points??0)<1){toast('No stat points available');return}
     send({type:'upgrade',upgrade:selectedUpgrade});
   }
+  // Shield and repair as the server sees them: seconds to wait, and how far along.
+  // The bar moves in steps of a fiftieth, about one pixel, and is left alone between.
+  function syncAbilities(waits){
+    for(const tile of ui.slowAbilities){
+      const [left,done]=waits?.[tile.dataset.ability]||[0,1],wait=left>0?String(Math.ceil(left)):'',width=wait?Math.floor(done*50)*2+'%':'100%';
+      if((tile.dataset.wait||'')!==wait){if(wait)tile.dataset.wait=wait;else delete tile.dataset.wait}
+      const fill=tile.querySelector('.cooldown i');if(fill.style.width!==width)fill.style.width=width;
+    }
+  }
   function syncHud(){
     const p=localPlayer();if(!p){if(spectatorMode){ui.deathBanner.classList.add('hidden');setText(ui.pilotCount,players.filter(v=>!v.is_bot).length+' / '+roomCapacity);setText(ui.mapName,(maps[map]?.name||map||'MOSSWOOD').split(' ')[0].toUpperCase());setText(ui.weapon,'Spectator mode');setText(ui.ammo,'—');setText(ui.info,spectatorTarget?'Target: '+spectatorTarget.name+' · [ ] to switch':'Choose a spectator target');}return;}
     const maximum=Math.max(1,Number(p.max_hp)||(100+(p.upgrades?.vitality||0)*20));
@@ -1213,7 +1231,7 @@
       (w.kind||'pulse').toUpperCase()+' / '+(w.damage||0)+' DMG'+(w.alternate?(p.alternate_fire?' · ENERGY ORB':' · HOLD Y'):'');
     setText(ui.info,switchRemaining>.02?'Switching '+switchRemaining.toFixed(1)+'s · '+weaponInfo:weaponInfo);
 
-    const now=performance.now();ui.dash.style.width=Math.max(0,Math.min(100,100-(dashReadyAt-now)/dashCooldown()*100))+'%';
+    const now=performance.now();ui.dash.style.width=Math.max(0,Math.min(100,100-(dashReadyAt-now)/dashCooldown()*100))+'%';syncAbilities(p.abilities);
     const elapsed=replayMode?Math.floor(replayElapsed/1000):Math.max(0,Math.ceil(roundRemaining!==null?roundRemaining:roundElapsed));
     ui.timer.title=roundRemaining!==null?'Time left in this match':'Time elapsed in this match';
     setText(ui.timer,String(Math.floor(elapsed/60)).padStart(2,'0')+':'+String(elapsed%60).padStart(2,'0'));
@@ -1645,6 +1663,8 @@
       const age=(shot.age||0)+ahead,trail=projectileTrails.get(shot.id),settle=trail?Math.max(0,1-age/.16):0;
       shotCache.push({...shot,x:at.x+(trail?.sx||0)*settle,y:at.y+(trail?.sy||0)*settle,age});
     }
+    briefShots=briefShots.filter(shot=>shot.until>frameAt);
+    for(const shot of briefShots)if(visibleRect(shot.x,shot.y,0,0,180))shotCache.push(shot);
     return shotCache;
   }
   const ARC_PEAK=46;

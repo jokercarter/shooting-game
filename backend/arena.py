@@ -65,6 +65,8 @@ START_ENERGY = 10.0
 ENERGY_REGEN_RATE_PER_TICK = 0.05
 ENERGY_REGEN_RATE_PER_SECOND = ENERGY_REGEN_RATE_PER_TICK / TICK_RATE
 ABILITY_ENERGY_COSTS = {"shield": 33.0, "repair": 20.0}
+# Seconds before the same ability works again. The dash has its own upgradable one.
+ABILITY_COOLDOWNS = {"shield": 8.0, "repair": 12.0}
 # User-requested pacing adjustment: keep the reference weapon table intact,
 # then apply transparent runtime scales to simulation velocities.
 PLAYER_SPEED_SCALE = .84
@@ -1122,6 +1124,9 @@ class Room:
     sockets: dict = field(default_factory=dict)
     spectator_sockets: dict = field(default_factory=dict)
     projectiles: list = field(default_factory=list)
+    # Shots that were over before any state could show them, and the last id one has.
+    unseen_shots: list = field(default_factory=list)
+    shown_id: int = 0
     pickups: list = field(default_factory=list)
     resources: list = field(default_factory=list)
     flags: dict = field(default_factory=dict)
@@ -1473,6 +1478,20 @@ def _can_damage(room: Room, source: Player, target: Player):
     return True
 
 
+def _ability_waits(player: Player, now: float):
+    """Seconds until shield and repair work, and how much of that wait is over.
+
+    Each waits for its cooldown and for enough energy, whichever takes longer.
+    """
+    waits = {}
+    for ability, ready_at in (("shield", player.next_shield), ("repair", player.next_repair)):
+        cost, cooldown = ABILITY_ENERGY_COSTS[ability], ABILITY_COOLDOWNS[ability]
+        rest, missing = max(0, ready_at - now), max(0, cost - player.energy)
+        waits[ability] = [round(max(rest, missing / ENERGY_REGEN_RATE_PER_SECOND), 2),
+                          round(1 - max(rest / cooldown, missing / cost), 3)]
+    return waits
+
+
 def player_view(player: Player, map_id: str, viewer_id: str | None = None,
                 now: float | None = None, viewer: Player | None = None):
     now = time.monotonic() if now is None else now
@@ -1505,6 +1524,7 @@ def player_view(player: Player, map_id: str, viewer_id: str | None = None,
         "deaths": player.deaths, "shielded": player.shield_until > now,
         "switch_remaining": round(max(0, player.switch_until - now), 2),
         "energy": round(player.energy, 1) if player.id == viewer_id else None,
+        "abilities": _ability_waits(player, now) if owner_view else None,
         "jumping": player.jump_until > now,
         "knocked": player.knockback_until > now,
         "dead": player.dead_until > now,
@@ -1586,16 +1606,22 @@ def _compact_public_players(players):
     ]
 
 
+def _projectile_view(projectile: dict):
+    return {key: round(value, 2) if key in PROJECTILE_FLOAT_FIELDS else value
+            for key, value in projectile.items() if key in PROJECTILE_VIEW_FIELDS}
+
+
+def _spent_view(projectile: dict):
+    """A finished shot: where it ended and whom it hurt on the way."""
+    hurt = [] if projectile["kind"] == "heal_beam" else projectile.get("hit_targets", [])
+    return {**_projectile_view(projectile), "hits": hurt}
+
+
 def _state_snapshot(room: Room):
     """Build state data shared by every viewer in one broadcast tick."""
     humans = sum(not player.is_bot for player in room.players.values())
     state_interval = _room_state_interval(humans)
     now = time.monotonic()
-    visible_projectiles = [
-        {key: round(value, 2) if key in PROJECTILE_FLOAT_FIELDS else value
-         for key, value in projectile.items() if key in PROJECTILE_VIEW_FIELDS}
-        for projectile in room.projectiles
-    ]
     return {
         "now": now,
         "server_time": round(now, 3),
@@ -1609,7 +1635,9 @@ def _state_snapshot(room: Room):
         },
         "map_vote_in": max(0, round(room.map_vote_deadline - now, 1)) if room.winner else 0,
         "players": [player_view(p, room.map_id, None, now) for p in room.players.values()],
-        "projectiles": visible_projectiles,
+        "projectiles": [_projectile_view(projectile) for projectile in room.projectiles],
+        # Only a broadcast fills this in, because it reaches everybody just once.
+        "spent": [],
         "pickup_spawns": [
             {"id": item["id"], "x": item["x"], "y": item["y"],
              "weapon": item["weapon"], "available": item["respawn_at"] <= now,
@@ -1663,7 +1691,7 @@ def room_view(room: Room, viewer_id: str | None = None, snapshot: dict | None = 
         "voted_map": room.map_votes.get(viewer_id) if viewer_id else None,
         "map_vote_in": snapshot["map_vote_in"],
         "players": players,
-        "projectiles": snapshot["projectiles"], "feed": room.feed[-10:],
+        "projectiles": snapshot["projectiles"], "spent": snapshot["spent"], "feed": room.feed[-10:],
         "pickup_spawns": snapshot["pickup_spawns"], "pickups": snapshot["pickups"],
         "resource_spawns": snapshot["resource_spawns"], "resources": snapshot["resources"],
         "server_time": snapshot["server_time"],
@@ -1681,6 +1709,10 @@ def room_card(room: Room):
 async def broadcast(room: Room, message: dict | None = None):
     is_state = message is None or message.get("type") == "state"
     snapshot = _state_snapshot(room) if is_state else None
+    if is_state:
+        snapshot["spent"] = [_spent_view(shot) for shot in room.unseen_shots]
+        room.unseen_shots.clear()
+        room.shown_id = room.next_id
     shared_state = is_state and len(room.sockets) >= STATE_SHARED_VIEW_THRESHOLD
     public_text = None
     private_texts = {}
@@ -2227,9 +2259,10 @@ def _reset_round(room: Room, map_id: str, now: float):
     room.pickups = []
     room.resources = []
     room.projectiles.clear()
+    room.unseen_shots.clear()
     room.feed.clear()
     room.team_scores = {"0": 0, "1": 0}
-    room.next_id = 0
+    room.next_id = room.shown_id = 0
     room.started_at = now
     _make_flags(room)
     _make_pickups(room)
@@ -2490,8 +2523,8 @@ def _detonate_missile_pair(room: Room, first: dict, second: dict, x: float, y: f
 
 
 def _advance_projectiles(room: Room, dt: float, now: float):
-    remaining = []
-    for projectile in room.projectiles:
+    flying, remaining = room.projectiles, []
+    for projectile in flying:
         if projectile.get("detonated"):
             continue
         if projectile["kind"] == "heal_wave":
@@ -2541,8 +2574,8 @@ def _advance_projectiles(room: Room, dt: float, now: float):
                 projectile["distance_travelled"] = projectile.get("distance_travelled", 0) + \
                     math.hypot(nx - old_x, ny - old_y)
                 _impact(room, projectile, now, target)
+                projectile["hit_targets"].append(target.id)
                 if projectile.get("pierce", 0):
-                    projectile["hit_targets"].append(target.id)
                     if projectile["pierce"] > 0:
                         projectile["pierce"] -= 1
                     continue
@@ -2586,6 +2619,13 @@ def _advance_projectiles(room: Room, dt: float, now: float):
         if not collided:
             remaining.append(projectile)
     room.projectiles = [projectile for projectile in remaining if not projectile.get("detonated")]
+    # A shot into a wall or a rival at arm's length is over within its first tick,
+    # before any state could show it. The next state tells how it ended instead, or
+    # nobody would see its flash, hear its report or notice its blast.
+    if len(room.projectiles) < len(flying):
+        alive = {projectile["id"] for projectile in room.projectiles}
+        room.unseen_shots += [projectile for projectile in flying
+                              if projectile["id"] > room.shown_id and projectile["id"] not in alive]
 
 
 def _use_ability(room: Room, player: Player, ability: str, now: float):
@@ -2609,13 +2649,13 @@ def _use_ability(room: Room, player: Player, ability: str, now: float):
     elif ability == "shield" and now >= player.next_shield:
         player.energy -= cost
         player.shield_until = now + 1.0
-        player.next_shield = now + 8
+        player.next_shield = now + ABILITY_COOLDOWNS["shield"]
         add_feed(room, f"{player.name} raised a ward")
         return True
     elif ability == "repair" and now >= player.next_repair:
         player.energy -= cost
         player.hp = min(max_health(player), player.hp + 22)
-        player.next_repair = now + 12
+        player.next_repair = now + ABILITY_COOLDOWNS["repair"]
         return True
     return False
 

@@ -3,6 +3,8 @@ import {test,expect,Page} from '@playwright/test';
 // Layout contract of the combat HUD and the lobby. The match socket is mocked, so
 // every state below is exact and nothing depends on bots, luck or timing.
 const SIZES=[[1920,1080],[1440,1000],[1280,800],[800,600],[844,390],[390,844]] as const;
+// Small phones, phones whose browser keeps its bars, little windows, and laptops.
+const SIDEWAYS=[[568,320],[800,280],[480,320]] as const,UPRIGHT=[[320,568],[375,553],[600,481],[640,560]] as const,LOW=[[800,600],[1024,600],[1366,620],[1920,660]] as const;
 const WEAPONS:Record<string,[string,string,number]>={
   pulse:['Pulse Needle','1',-1],lobber:['Cinder Arc','2',1],flame:['Ember Reach','3',50],rotary:['Thorn Wheel','4',50],
   flare:['Comet Driver','5',1],prism:['Prism Thread','6',999999],seeker:['Morrow Seeker','7',1],cursor:['Wayfinder','8',1],
@@ -47,14 +49,30 @@ async function enter(page:Page,query=''){
   };
 }
 
-const HUD='.tally,#copy-room,.feed-item,#chat,.vitals,.match-state,#settings,#restart,.minimap-panel,.upgrade-box,.weapon-readout,.weapon-slot,.ability,.ability>kbd,#replay-controls,.toast.show';
-/** Geometry of the visible elements: which pairs touch, what leaves the window, what covers the middle 70%. */
+const HUD='.tally,#copy-room,.feed-item,#chat,.vitals,.match-state,#settings,#restart,.minimap-panel,.upgrade-box,.weapon-readout,.weapon-slot,.ability,.ability>kbd,#replay-controls,.toast.show,#death-banner';
+/** Put up the longest toast there is and keep it up. */
+const holdToast=(page:Page)=>page.locator('#toast').evaluate(toast=>{
+  const longest='Send a friend the invite link to start the duel',hold=()=>{if(toast.textContent!==longest)toast.textContent=longest;if(!toast.classList.contains('show'))toast.classList.add('show')};
+  hold();new MutationObserver(hold).observe(toast,{attributes:true,childList:true,characterData:true,subtree:true});
+});
+/** Geometry of the visible elements: which pairs touch, what leaves the window, what covers the middle 70%.
+    What a clipping panel hides or cuts in half is listed; a line of news may wait outside. */
 function layout(page:Page,selector=HUD){
   return page.evaluate(async selector=>{
     // Entrances take a fraction of a second; measure where things come to rest.
     await Promise.all(document.getAnimations().filter(motion=>Number(motion.effect?.getComputedTiming().endTime)<1000).map(motion=>motion.finished.catch(()=>null)));
     const shown=[...document.querySelectorAll<HTMLElement>(selector)].filter(element=>element.checkVisibility({visibilityProperty:true}));
-    const boxes=shown.map(element=>({element,label:element.id||element.className||element.tagName,box:element.getBoundingClientRect()}));
+    const cut:string[]=[],boxes=shown.flatMap(element=>{
+      const whole=element.getBoundingClientRect(),label=element.id||element.className||element.tagName;
+      let {left,top,right,bottom}=whole;
+      for(let panel=element.parentElement;panel&&!panel.matches('.arena-frame,body');panel=panel.parentElement){
+        if(getComputedStyle(panel).overflow==='visible')continue;
+        const edge=panel.getBoundingClientRect();left=Math.max(left,edge.left);top=Math.max(top,edge.top);right=Math.min(right,edge.right);bottom=Math.min(bottom,edge.bottom);
+      }
+      if(right-left<1||bottom-top<1){if(!element.matches('.feed-item'))cut.push(label+' hidden');return []}
+      if(right-left<whole.width-1.5||bottom-top<whole.height-1.5)cut.push(label);
+      return [{element,label,box:{left,top,right,bottom}}];
+    });
     const touching:string[]=[],outside:string[]=[];
     boxes.forEach((a,index)=>{
       if(a.box.left<-1||a.box.top<-1||a.box.right>innerWidth+1||a.box.bottom>innerHeight+1)outside.push(a.label);
@@ -68,7 +86,7 @@ function layout(page:Page,selector=HUD){
     for(let y=innerHeight*.15;y<innerHeight*.85;y+=6)for(let x=innerWidth*.15;x<innerWidth*.85;x+=6){
       points+=1;if(boxes.some(({box})=>x>=box.left&&x<box.right&&y>=box.top&&y<box.bottom))covered+=1;
     }
-    return {touching,outside,centre:covered/points*100,count:boxes.length};
+    return {touching,outside,cut,centre:covered/points*100,count:boxes.length};
   },selector);
 }
 
@@ -94,12 +112,45 @@ test('HUD groups never overlap and leave the middle of the field open',async({pa
   }
 });
 
+// Fourteen weapons, points to spend, a toast, news and the death banner, all at once and in very little room.
+for(const [way,sizes] of [['sideways',SIDEWAYS],['upright or square',UPRIGHT],['wide but low, with the largest map',LOW]] as const)test(`nothing runs into anything else in a small window, ${way}`,async({page})=>{
+  // Only the page is measured here, so the field itself is not painted.
+  await page.addInitScript(()=>{for(const paint of ['drawImage','fill','fillRect','stroke'] as const)CanvasRenderingContext2D.prototype[paint]=()=>{}});
+  const match=await enter(page);await match.join();await holdToast(page);
+  if(sizes===LOW)await page.locator('#option-minimap-scale').evaluate((input:HTMLInputElement)=>{input.value='1.4';input.dispatchEvent(new Event('change',{bubbles:true}))});
+  const down={hp:0,dead:true,respawn_in:3,death_feedback:{id:1,cause:'combat',killer:'Nightwatch Captain',weapon:'seeker'}};
+  for(const [width,height] of sizes){
+    await page.setViewportSize({width,height});
+    for(const [stat_points,dead] of [[0,false],[2,false],[2,true]] as const){
+      const where=`${stat_points} points${dead?' and down':''} at ${width}x${height}`;
+      match.send({...CROWDED,stat_points,...(dead?down:{})},{feed:match.feed()},19);
+      await expect(page.locator('.feed-item')).not.toHaveCount(0);
+      await expect(page.locator('.weapon-slot')).toHaveCount(14);
+      await expect(page.locator('#death-banner'))[dead?'toBeVisible':'toBeHidden']();
+      // The banner may take the place of what is of no use while down, never of the stat list.
+      await expect(page.locator('.ability-stack'),where)[dead&&sizes!==LOW?'toBeHidden':'toBeVisible']();
+      await expect(page.locator('#confirm-upgrade'))[stat_points?'toBeEnabled':'toBeDisabled']();
+      const found=await layout(page,HUD+',[data-upgrade]'+(stat_points?',#confirm-upgrade':''));
+      expect({touching:found.touching,outside:found.outside,cut:found.cut},where).toEqual({touching:[],outside:[],cut:[]});
+      expect(await page.locator('.upgrade-box,#confirm-upgrade,[data-upgrade],.tally,.vitals,.match-state').evaluateAll(parts=>parts
+        .filter(part=>part.checkVisibility({visibilityProperty:true})&&(part.scrollWidth>part.clientWidth+1||part.scrollHeight>part.clientHeight+1)).map(part=>part.id||part.className||part.textContent)),`too tight, ${where}`).toEqual([]);
+      await page.locator('#feed').evaluate(feed=>feed.replaceChildren());
+    }
+    // Every setting is there, at most further down.
+    await page.locator('#settings').click();
+    const options=page.locator('#options-panel'),last=page.locator('#review-guide');
+    await last.scrollIntoViewIfNeeded();await expect(last).toBeInViewport({ratio:1});
+    expect(await options.evaluate(element=>element.scrollWidth-element.clientWidth),`settings off to the side at ${width}x${height}`).toBeLessThanOrEqual(0);
+    await page.locator('#settings').click();
+  }
+});
+
 test('a pilot at the edge of the map is never under a phone panel',async({page})=>{
   const match=await enter(page,'?test-reconnect');await match.join();
-  for(const [width,height] of [[390,844],[844,390]] as const){
+  for(const [width,height] of [[390,844],[844,390],[320,568],[568,320],[480,320]] as const){
     await page.setViewportSize({width,height});
     for(const [x,y] of [[110,108],[1500,108],[2890,108],[110,1892],[1500,1892],[2890,1892]] as const){
-      match.send({x,y});
+      match.send({...CROWDED,x,y});await expect(page.locator('.weapon-slot')).toHaveCount(14);
       const covered=await page.evaluate(async([x,y])=>{
         const project=(window as any).__morrowTestProject;
         for(let still=0,last=NaN;still<6;){
@@ -233,9 +284,70 @@ test('health reads at a glance and warns when it runs low',async({page})=>{
   await page.emulateMedia({reducedMotion:'reduce'});
   expect(await rim.evaluate(element=>element.getAnimations().length)).toBe(0);
   await expect(rim).toHaveCSS('opacity','1');
-  match.send({hp:9,energy:25});
-  await expect(page.locator('[data-ability="shield"]')).toHaveAttribute('data-short','');
-  await expect(page.locator('[data-ability="repair"]')).not.toHaveAttribute('data-short','');
+});
+
+test('shield and repair count down until they work again',async({page})=>{
+  // The game itself keeps the count, so it does not take hud.js.
+  await page.route('**/arena/hud.js**',route=>route.abort());
+  const match=await enter(page,'?test-reconnect');await match.join();
+  const [shield,repair]=['shield','repair'].map(name=>page.locator(`[data-ability="${name}"]`));
+  const shows=(tile:typeof shield)=>tile.evaluate(element=>({number:/\d+/.exec(getComputedStyle(element,'::after').content)?.[0]??null,bar:(element.querySelector('.cooldown i') as HTMLElement).style.width}));
+  match.send({abilities:{shield:[7.3,.087],repair:[0,1]}});
+  await expect(shield).toHaveAttribute('data-wait','8');
+  expect(await shows(shield)).toEqual({number:'8',bar:'8%'});expect(await shows(repair)).toEqual({number:null,bar:'100%'});
+  match.send({abilities:{shield:[.4,.95],repair:[10,.5]}});
+  await expect(repair).toHaveAttribute('data-wait','10');
+  expect(await shows(shield)).toEqual({number:'1',bar:'94%'});expect(await shows(repair)).toEqual({number:'10',bar:'50%'});
+  match.send({abilities:{shield:[0,1],repair:[0,1]}});
+  await expect(repair).not.toHaveAttribute('data-wait');
+  expect(await shows(shield)).toEqual({number:null,bar:'100%'});
+  // Rooms of eight and more share one public state; what is yours comes separately.
+  const shared={abilities:null,energy:null,owned_weapons:[],upgrades:null,ammo:null};
+  match.send(shared,{},8);
+  await expect(page.locator('.score-row')).toHaveCount(9);
+  await page.evaluate(own=>(window as any).__morrowTestHandle({type:'private',player:own}),pilot({abilities:{shield:[23,.303],repair:[0,1]}}));
+  await expect(shield).toHaveAttribute('data-wait','23');
+  match.send(shared,{},9);
+  await expect(page.locator('.score-row')).toHaveCount(10);
+  await expect(shield).toHaveAttribute('data-wait','23');
+  // Leaving the match leaves no old count behind.
+  await page.locator('#restart').click();
+  await expect(shield).not.toHaveAttribute('data-wait');
+});
+
+test('a shot that ends at the muzzle is still seen, heard and counted',async({page})=>{
+  const match=await enter(page,'?test-reconnect');await match.join();
+  await page.evaluate(()=>{
+    const view=window as any,sounds=view.MorrowAudio;view.__heard=[];
+    view.MorrowAudio=new Proxy(sounds,{get:(from,name)=>name==='play'?(sound:string,options:any={})=>{view.__heard.push((options.own?'own ':'')+sound)}:typeof from[name]==='function'?from[name].bind(from):from[name]});
+  });
+  // One message, handled in one go: what it set off can be read before the next frame.
+  const handle=(extra:any)=>page.evaluate(extra=>{
+    const view=window as any;view.__heard.length=0;view.__morrowTestClear();view.__morrowTestHandle(extra);
+    const {muzzles,recoil,brief,rings,hit_confirm}=view.__morrowTestRenderState();
+    return {heard:[...view.__heard],muzzles:muzzles.map((flash:any)=>flash.kind),recoil,brief,rings,hit:hit_confirm};
+  },{type:'state',room:'HUDLAB',mode:'normal',map:'tidal',round_number:1,round_elapsed:75,round_remaining:405,capacity:20,state_interval_ms:50,projectiles:[],winner:null,feed:[],...extra});
+  const duel=(hp:number)=>[pilot(),pilot({id:'rival',name:'Rival',x:1545,y:1000,hp})];
+  const shot={id:900,owner:'local',weapon:'pulse',kind:'bolt',color:'#8de36c',x:1540,y:1000,vx:450,vy:0,age:0,total_life:3,damage:28,blast:0,hits:[]};
+  await handle({players:duel(100)});
+  // Into a wall.
+  expect(await handle({players:duel(100),spent:[shot]})).toMatchObject({heard:['own shot','impact'],muzzles:['pulse'],recoil:['local'],brief:1,hit:0});
+  // The next state has nothing to add.
+  expect(await handle({players:duel(100),spent:[]})).toMatchObject({heard:[],muzzles:[]});
+  // Into a rival. Several pellets are one trigger pull.
+  const pellets=[901,902,903].map(id=>({...shot,id,weapon:'scatter',hits:['rival']}));
+  const hit=await handle({players:duel(72),spent:pellets});
+  expect(hit.muzzles).toEqual(['scatter']);expect(hit.heard.filter(sound=>sound==='own shot')).toHaveLength(1);
+  expect(hit.heard).toContain('own hit');expect(hit.hit).toBe(1);
+  // A rocket goes off at once.
+  const blast=await handle({players:duel(72),spent:[{...shot,id:904,weapon:'flare',kind:'rocket',blast:69}]});
+  expect(blast.heard).toEqual(expect.arrayContaining(['own shot','explosion']));expect(blast.rings).toBeGreaterThan(0);expect(blast.brief).toBe(0);
+  // Somebody else takes the hit you were aiming for: no marker for you.
+  await expect.poll(async()=>(await handle({players:duel(72)})).hit).toBe(0);
+  await page.mouse.move(900,500);await page.mouse.down();
+  const stolen=await handle({players:duel(40),spent:[{...shot,id:905,owner:'other',hits:['rival']}]});
+  await page.mouse.up();
+  expect(stolen.heard).toContain('shot');expect(stolen.heard).not.toContain('own hit');expect(stolen.hit).toBe(0);
 });
 
 // Every write lays the page out and paints it again, and a sliding width does so at
@@ -344,6 +456,7 @@ test('banner, results and ranking fit every window with their actions in reach',
     match.send({},{winner:'local',map_votes:{tidal:1,glass:2,ember:0},map_vote_in:12},11);
     await expect(page.locator('.match-result-row')).toHaveCount(8);
     await expect(page.locator('#match-result')).toBeInViewport({ratio:1});
+    expect(await page.locator('.match-result-row span').evaluateAll(names=>names.filter(name=>name.scrollWidth>name.clientWidth+1).length),'cut names in the results at '+where).toBe(0);
     for(const name of ['Save replay','Play again','Back to lobby']){
       const action=page.locator('#match-result').getByRole('button',{name,exact:true});
       await action.scrollIntoViewIfNeeded();await expect(action,name+' at '+where).toBeInViewport({ratio:1});

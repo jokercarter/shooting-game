@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#141a22">
   <title>Morrow Fields · Forest Skirmish</title>
-  <script src="/arena/hud.js?v=1" defer></script>
+  <script src="/arena/hud.js?v=2" defer></script>
   <link rel="icon" href="/arena/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/arena/game.css?v=41">
+  <link rel="stylesheet" href="/arena/game.css?v=42">
 </head>
 <body>
   <!-- Interface icons, drawn for this project on a 12 or 16 pixel grid. -->
@@ -75,8 +75,7 @@
           <aside class="loadout-panel" aria-label="Picked-up weapons"><div class="weapon-list" id="weapon-list"></div></aside>
         </div>
 
-        <!-- Bottom centre: abilities. data-cost mirrors ABILITY_ENERGY_COSTS in
-             backend/arena.py and only dims a tile the pilot cannot afford yet. -->
+        <!-- Bottom centre: abilities. Each tile fills up while it cannot be used yet. -->
         <div class="hud hud-bottom">
           <div id="replay-controls" class="replay-controls plate hidden" aria-label="Replay controls">
             <button id="replay-toggle" type="button">Pause</button>
@@ -86,8 +85,8 @@
           </div>
           <div class="ability-stack">
             <button class="ability" type="button" data-ability="dash"><kbd>RMB</kbd><svg class="ico" aria-hidden="true"><use href="#i-dash"/></svg><span class="ability-copy"><b>Dash</b><small>Short burst</small></span><span class="cooldown"><i id="dash-fill"></i></span></button>
-            <button class="ability" type="button" data-ability="shield" data-cost="33"><kbd>Q</kbd><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span class="ability-copy"><b>Shield</b><small>Brief damage cut</small></span></button>
-            <button class="ability" type="button" data-ability="repair" data-cost="20"><kbd>E</kbd><svg class="ico" aria-hidden="true"><use href="#i-repair"/></svg><span class="ability-copy"><b>Repair</b><small>Restore health</small></span></button>
+            <button class="ability" type="button" data-ability="shield"><kbd>Q</kbd><svg class="ico" aria-hidden="true"><use href="#i-shield"/></svg><span class="ability-copy"><b>Shield</b><small>Brief damage cut</small></span><span class="cooldown"><i></i></span></button>
+            <button class="ability" type="button" data-ability="repair"><kbd>E</kbd><svg class="ico" aria-hidden="true"><use href="#i-repair"/></svg><span class="ability-copy"><b>Repair</b><small>Restore health</small></span><span class="cooldown"><i></i></span></button>
           </div>
         </div>
 
@@ -110,15 +109,17 @@
         </section>
         <aside id="options-panel" class="options-panel sign hidden" aria-label="Display settings">
           <p class="eyebrow">DISPLAY SETTINGS</p>
-          <label><input id="option-low-effects" type="checkbox"> Low effects</label>
-          <label><input id="option-minimap" type="checkbox"> Show minimap</label>
-          <label><input id="option-weapons" type="checkbox"> Show loadout</label>
-          <label><input id="option-chat" type="checkbox"> Show chat</label>
-          <label><input id="option-perf" type="checkbox"> Show FPS / RTT</label>
-          <label class="range-option"><span>Minimap size <output id="option-minimap-scale-value">100%</output></span><input id="option-minimap-scale" type="range" min="0.75" max="1.4" step="0.05" value="1"></label>
-          <label class="range-option"><span>Volume <output id="option-volume-value">35%</output></span><input id="option-volume" type="range" min="0" max="1" step="0.05" value="0.35"></label>
-          <label class="replay-file-option"><span>Load a replay</span><input id="option-replay-file" type="file" accept="application/json,.json"></label>
-          <button id="review-guide" class="quiet-button" type="button">Replay the tutorial</button>
+          <div class="options-list">
+            <label><input id="option-low-effects" type="checkbox"> Low effects</label>
+            <label><input id="option-minimap" type="checkbox"> Show minimap</label>
+            <label><input id="option-weapons" type="checkbox"> Show loadout</label>
+            <label><input id="option-chat" type="checkbox"> Show chat</label>
+            <label><input id="option-perf" type="checkbox"> Show FPS / RTT</label>
+            <label class="range-option"><span>Minimap size <output id="option-minimap-scale-value">100%</output></span><input id="option-minimap-scale" type="range" min="0.75" max="1.4" step="0.05" value="1"></label>
+            <label class="range-option"><span>Volume <output id="option-volume-value">35%</output></span><input id="option-volume" type="range" min="0" max="1" step="0.05" value="0.35"></label>
+            <label class="replay-file-option"><span>Load a replay</span><input id="option-replay-file" type="file" accept="application/json,.json"></label>
+            <button id="review-guide" class="quiet-button" type="button">Replay the tutorial</button>
+          </div>
         </aside>
         <section id="onboarding" class="onboarding hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title" aria-describedby="guide-copy">
           <div class="guide-card sign">
@@ -202,6 +203,6 @@
   <script src="/arena/scene.js?v=1"></script>
   <script src="/arena/sprites.js?v=1"></script>
   <script src="/arena/audio.js?v=3"></script>
-  <script src="/arena/game.js?v=116"></script>
+  <script src="/arena/game.js?v=117"></script>
 </body>
 </html>
