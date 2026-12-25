@@ -533,7 +533,8 @@ def summarise(matches):
 
 def print_report(results, per_bot):
     print(f"{'scenario':<15}{'time':>6}{'px/min':>8}{'tiles':>7}{'stuck':>8}{'jerks':>7}"
-          f"{'shots':>7}{'hit':>6}{'kills':>7}{'river':>7}{'you k/d':>9}{'acc':>6}{'life':>7}{'ring':>6}{'flags t/r/c':>13}"
+          f"{'shots':>7}{'hit':>6}{'kills':>7}{'river':>7}"
+          f"{'you k/d':>9}{'acc':>6}{'life':>7}{'ring':>6}{'flags t/r/c':>13}"
           f"{'bot ms p50':>12}{'p95':>7}{'p99':>7}{'max':>7}")
     for matches in results:
         total = summarise(matches)
@@ -544,8 +545,9 @@ def print_report(results, per_bot):
         life = f"{total['human_life']:.0f}s" + ("" if total["human_deaths"] else "+")
         ring = f"{total['ring']:.1f}" if total["ring"] is not None else "-"
         print(f"{total['key']:<15}{total['seconds']:>5.0f}s{total['px_per_min']:>8.0f}"
-              f"{total['tiles']:>7.1f}{total['stuck']:>8.1%}{total['jerks_per_min']:>7.0f}{total['shots']:>7}{total['hit_rate']:>6.0%}"
-              f"{total['kills']:>7}{total['river']:>7}{score:>9}{total['human_hit_rate']:>6.0%}{life:>7}{ring:>6}{flag_text:>13}"
+              f"{total['tiles']:>7.1f}{total['stuck']:>8.1%}{total['jerks_per_min']:>7.0f}"
+              f"{total['shots']:>7}{total['hit_rate']:>6.0%}{total['kills']:>7}{total['river']:>7}"
+              f"{score:>9}{total['human_hit_rate']:>6.0%}{life:>7}{ring:>6}{flag_text:>13}"
               f"{tick['p50']:>12.3f}{tick['p95']:>7.3f}{tick['p99']:>7.3f}{tick['max']:>7.2f}")
     if not per_bot:
         return
@@ -557,8 +559,8 @@ def print_report(results, per_bot):
         for bot in match["bots"]:
             rate = bot["hits"] / bot["shots"] if bot["shots"] else 0
             print(f"  {bot['name']:<9}{bot['style']:<16}{bot['alive']:>5.0f}s{bot['px_per_min']:>8}"
-                  f"{bot['tiles']:>7}{bot['stuck']:>8.1%}{bot['jerks_per_min']:>7.0f}{bot['shots']:>7}{rate:>6.0%}{bot['kills']:>7}"
-                  f"{bot['deaths']:>8}{bot['river_deaths']:>7}")
+                  f"{bot['tiles']:>7}{bot['stuck']:>8.1%}{bot['jerks_per_min']:>7.0f}"
+                  f"{bot['shots']:>7}{rate:>6.0%}{bot['kills']:>7}{bot['deaths']:>8}{bot['river_deaths']:>7}")
 
 
 def main():
