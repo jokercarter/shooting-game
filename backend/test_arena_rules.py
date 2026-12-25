@@ -1664,11 +1664,14 @@ def test_the_socket_remembers_a_click_between_two_ticks():
         socket.send_json({"type": "join", "name": "Clicker", "map": "tidal", "mode": "normal"})
         welcome = socket.receive_json()
         assert welcome["type"] == "welcome"
+        pilot = arena.rooms[welcome["room"]].players[welcome["id"]]
         aim = {"aim_x": 1500, "aim_y": 1000, "x": 0, "y": 0}
         socket.send_json({"type": "input", "fire": True, **aim})
         socket.send_json({"type": "input", "fire": False, **aim})
         for _ in range(30):
-            state = socket.receive_json()
-            if any(shot["owner"] == welcome["id"] for shot in state.get("projectiles", ())):
+            socket.receive_json()
+            # Ask the pilot, not the list of shots: next to a wall a shot is over
+            # within its first tick and never gets into a state.
+            if pilot.last_shot > 0:
                 return
         raise AssertionError("the click never became a shot")

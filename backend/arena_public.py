@@ -2,7 +2,6 @@
 from contextlib import asynccontextmanager
 import logging
 import os
-import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -24,8 +23,9 @@ async def lifespan(_app):
         logging.getLogger(__name__).warning(
             'arena_timer_resolution enabled=%s current_ms=%s',
             timer_enabled, current_timer_resolution_ms())
-    # The first room on a map would otherwise stall every other room for a moment.
-    threading.Thread(target=bots.prepare, name='bot-routes', daemon=True).start()
+    # Half a second of work, done before anyone can join. Left to the first room on
+    # a map, or to a thread beside the rooms, it would make every room stutter.
+    bots.prepare()
     try:
         yield
     finally:

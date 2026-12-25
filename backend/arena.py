@@ -1711,6 +1711,14 @@ async def broadcast(room: Room, message: dict | None = None):
                 for player_id, player in room.players.items()
                 if player_id in room.sockets
             }
+    # Put every state together before the first one goes out. Other pilots' input
+    # is handled in between, and the vote that starts the next round would leave
+    # its new number and map beside the old winner.
+    spectators = tuple(room.spectator_sockets.items())
+    views, spectator_view = {}, None
+    if is_state and not shared_state:
+        views = {player_id: room_view(room, player_id, snapshot) for player_id in room.sockets}
+        spectator_view = room_view(room, None, snapshot) if spectators else None
 
     async def deliver(player_id, socket):
         try:
@@ -1720,7 +1728,7 @@ async def broadcast(room: Room, message: dict | None = None):
                 if private_text:
                     await socket.send_text(private_text)
             elif is_state:
-                await socket.send_json(room_view(room, player_id, snapshot))
+                await socket.send_json(views[player_id])
             else:
                 await socket.send_json(message)
             return None
@@ -1741,7 +1749,7 @@ async def broadcast(room: Room, message: dict | None = None):
             if shared_state:
                 await socket.send_text(public_text)
             elif is_state:
-                await socket.send_json(room_view(room, None, snapshot))
+                await socket.send_json(spectator_view)
             else:
                 await socket.send_json(message)
             return None
@@ -1749,8 +1757,7 @@ async def broadcast(room: Room, message: dict | None = None):
             return spectator_id
 
     spectator_results = await asyncio.gather(
-        *(deliver_spectator(spectator_id, socket)
-          for spectator_id, socket in tuple(room.spectator_sockets.items()))
+        *(deliver_spectator(spectator_id, socket) for spectator_id, socket in spectators)
     )
     stale_spectators = [spectator_id for spectator_id in spectator_results if spectator_id]
     for spectator_id in stale_spectators:

@@ -289,14 +289,20 @@ test('a hit lights the edge it came from and does not block the pointer',async({
   const match=await enter(page);await match.join();
   const glow=page.locator('#damage-direction');let id=0;
   for(const direction of ['left','right','top','bottom'] as const){
-    // The glow lives for 0.6 s, so it is measured in the page on the first frame it shows.
-    const caught=page.waitForFunction(direction=>{
-      const glow=document.querySelector<HTMLElement>('#damage-direction')!,box=glow.getBoundingClientRect();
-      if(glow.classList.contains('hidden')||glow.dataset.direction!==direction)return null;
-      return {left:box.left,right:innerWidth-box.right,top:box.top,bottom:innerHeight-box.bottom,area:box.width*box.height,pointer:getComputedStyle(glow).pointerEvents};
+    // The glow lives for 0.6 s, and a busy machine can go that long without a frame.
+    // So a watcher is in place before the hit, and what it saw waits to be read.
+    const note=await page.evaluateHandle(direction=>{
+      const glow=document.querySelector<HTMLElement>('#damage-direction')!;
+      const note:{seen:null|{left:number;right:number;top:number;bottom:number;area:number;pointer:string}}={seen:null};
+      new MutationObserver((_,watcher)=>{
+        if(glow.classList.contains('hidden')||glow.dataset.direction!==direction)return;
+        watcher.disconnect();const box=glow.getBoundingClientRect();
+        note.seen={left:box.left,right:innerWidth-box.right,top:box.top,bottom:innerHeight-box.bottom,area:box.width*box.height,pointer:getComputedStyle(glow).pointerEvents};
+      }).observe(glow,{attributes:true});
+      return note;
     },direction);
     match.send({hp:90-id*5,hit_feedback:{id:++id,direction,age:0}});
-    const seen=(await (await caught).jsonValue())!;
+    const seen=(await (await page.waitForFunction(note=>note.seen,note)).jsonValue())!;
     expect(Math.abs(seen[direction]),direction).toBeLessThan(1);
     expect(seen.area,direction).toBeGreaterThan(10000);
     expect(seen.pointer).toBe('none');
