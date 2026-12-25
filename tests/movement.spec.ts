@@ -4,8 +4,8 @@ import {test,expect,Page} from '@playwright/test';
 // does on its own and what it does on the server's word can be told apart.
 type Pilot={x:number;y:number};
 type Heard={at:number;type:string;x?:number;y?:number;fire?:boolean;ability?:string};
-type Shown={frame:number;shown:Pilot;server:Pilot;on:boolean;off:number};
-type Hooks=typeof window&{__morrowTestWalk:()=>Shown;__morrowTestBlocked:(x:number,y:number)=>boolean;__log:Pilot[]};
+type Shown={frame:number;frameAt:number;shown:Pilot;server:Pilot;on:boolean;off:number};
+type Hooks=typeof window&{__morrowTestWalk:()=>Shown;__morrowTestBlocked:(x:number,y:number)=>boolean;__log:(Pilot&{at:number})[]};
 
 const WEAPONS={pulse:{name:'Pulse Needle',kind:'bolt',color:'#6ff2cf',damage:28,speed:450,life:1.4,cooldown:.2,clip:9999,reload:1}};
 const SPEED=192*.84;
@@ -46,7 +46,7 @@ async function enter(page:Page,obey:boolean){
   await expect.poll(()=>page.evaluate(()=>(window as Hooks).__morrowTestWalk().shown.x)).toBeCloseTo(pilot.x,0);
   await page.evaluate(()=>{
     const view=window as Hooks;view.__log=[];let seen=-1;
-    const note=()=>{const now=view.__morrowTestWalk();if(now.frame!==seen){seen=now.frame;view.__log.push({...now.shown})}requestAnimationFrame(note)};requestAnimationFrame(note);
+    const note=()=>{const now=view.__morrowTestWalk();if(now.frame!==seen){seen=now.frame;view.__log.push({...now.shown,at:now.frameAt})}requestAnimationFrame(note)};requestAnimationFrame(note);
   });
   return{pilot,heard};
 }
@@ -70,9 +70,11 @@ test('running, stopping and dashing agree with the server without a jerk',async(
   await page.keyboard.down('d');await page.waitForTimeout(350);
   await page.mouse.click(box.x+box.width*.8,box.y+box.height/2,{button:'right'});
   await page.waitForTimeout(350);await page.keyboard.up('d');await page.waitForTimeout(600);
-  const steps=(await log(page)).map(at=>at.x),back=steps.slice(1).map((x,i)=>steps[i]-x);
+  // How fast the pilot is ever drawn going backwards, in px a second: 2 px a frame
+  // at 60 frames. A busy machine draws fewer, longer frames, which is not a jerk.
+  const steps=await log(page),back=steps.slice(1).map((now,i)=>(steps[i].x-now.x)*1000/Math.max(1000/60,now.at-steps[i].at));
   expect(pilot.x-start).toBeGreaterThan(200);
-  expect(Math.max(...back)).toBeLessThan(2);
+  expect(Math.max(...back)).toBeLessThan(120);
   expect(Math.abs((await shown(page)).x-pilot.x)).toBeLessThan(3);
 });
 

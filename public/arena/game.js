@@ -283,7 +283,7 @@
       }
     }
     const death=player?.death_feedback;
-    ui.deathReceipt.textContent=!player?.dead?'':death?.cause==='river'?'Fell into the river':death?.cause==='self'?'Was taken out by their own '+(weapons[death.weapon]?.name||death.weapon||'a blast')+'':death?'Was taken out by '+(death.killer||'an opponent')+' with '+(weapons[death.weapon]?.name||death.weapon||'a weapon')+'':'Waiting for the combat report…';
+    setText(ui.deathReceipt,!player?.dead?'':death?.cause==='river'?'Fell into the river':death?.cause==='self'?'Was taken out by their own '+(weapons[death.weapon]?.name||death.weapon||'a blast')+'':death?'Was taken out by '+(death.killer||'an opponent')+' with '+(weapons[death.weapon]?.name||death.weapon||'a weapon')+'':'Waiting for the combat report…');
   }
   function appendLobbyChat(message){
     const list=ui.lobbyChatList;if(!list)return;
@@ -356,7 +356,7 @@
       muzzles.push({x:finite(opts.x,cameraX),y:finite(opts.y,cameraY),vx:Math.cos(dir)*120,vy:Math.sin(dir)*120,kind:key,life,max:life,color:w.color||opts.color});
     };
     window.__morrowTestRenderState=()=>({canvas_width:canvas.width,canvas_height:canvas.height,view:[W,H],quality:quality.level,dpr:window.devicePixelRatio,resource_spawns:resourceSpawns.length,resources:resources.length,screen_shake:screenShake,camera_shake:cameraShake,camera_kick:[Math.round(cameraKickX),Math.round(cameraKickY)],explosion_flash:explosionFlash,hit_confirm:hitConfirm,kill_confirm:killConfirm,rings:rings.length,particles:particles.length,smoke:particles.filter(p=>p.smoke).length,low_effects:displaySettings.lowEffects,draw_ms:Math.round(drawCostMs*100)/100,terrain_builds:terrainBuilds,walk:{on:walk.on,x:walk.x,y:walk.y,off:Math.hypot(walk.offX,walk.offY),jitter:stateJitter}});
-    window.__morrowTestWalk=()=>{const p=localPlayer(),at=p&&renderPoint(p);return p?{at:performance.now(),frame:frameNo,frameAt,every:drawEvery,shown:at,server:{x:p.x,y:p.y},on:walk.on,off:Math.hypot(walk.offX,walk.offY),silent:performance.now()-stateAt}:null};
+    window.__morrowTestWalk=()=>{const p=localPlayer(),at=p&&renderPoint(p);return p?{at:performance.now(),frame:frameNo,frameAt,shown:at,server:{x:p.x,y:p.y},on:walk.on,off:Math.hypot(walk.offX,walk.offY),silent:performance.now()-stateAt}:null};
     window.__morrowTestBlocked=(x,y)=>blocked(x,y);
     window.__morrowTestTriggerExplosion=({x,y,blast=72}={})=>{
       const xx=finite(x,cameraX),yy=finite(y,cameraY),seed=Math.floor(Math.random()*32),color='#e2a33e',power=1.5;
@@ -517,7 +517,7 @@
     if(!replayMode||!replayData)return;
     const frames=replayData.frames||[];clearTimeout(replayStopTimer);replayStopTimer=null;replayElapsed=Math.max(0,Math.min(replayDuration,Number(milliseconds)||0));replayFrameIndex=0;
     while(replayFrameIndex+1<frames.length&&frames[replayFrameIndex+1].at<=replayElapsed)replayFrameIndex+=1;
-    renderReplayFrame(frames[replayFrameIndex]||frames[0]||{});replayLastAt=performance.now();syncReplayControls();syncHud();draw(Math.min(.04,1/60));
+    renderReplayFrame(frames[replayFrameIndex]||frames[0]||{});replayLastAt=performance.now();syncReplayControls();syncHud();draw(1/60,undefined,true);
     if(!replayPaused&&!replayLoopActive){replayLoopActive=true;requestAnimationFrame(replayLoop)}
   }
   function toggleReplayPause(){
@@ -724,9 +724,17 @@
     if(ui.mapVoteProgressFill){const remaining=Number(message.map_vote_in)||0;ui.mapVoteProgressFill.style.width=Math.max(0,Math.min(100,remaining/15*100))+'%'}
   }
   function recoilFor(kind){return MISSILE_KINDS.has(kind)?12:kind==='rail'?9:kind==='scatter'?6:4}
+  // Writing the same text again would still lay the HUD out and paint it anew.
+  function setText(node,value){const text=String(value);if(node.textContent!==text)node.textContent=text}
+  let scoreboardKey='';
   function updateScoreboard(){
-    const rows=document.querySelector('#score-rows');rows.replaceChildren();
-    const ranked=[...players].sort((a,b)=>b.score-a.score);
+    const humans=players.filter(p=>!p.is_bot).length;
+    setText(ui.pilotCount,humans+' / '+roomCapacity);
+    setText(ui.mapName,(maps[map]?.name||map||'MOSSWOOD').split(' ')[0].toUpperCase());
+    const rows=document.querySelector('#score-rows'),ranked=[...players].sort((a,b)=>b.score-a.score);
+    const key=JSON.stringify([mode,id,ranked.map(p=>[p.id,p.name,p.is_bot,p.hue,p.score,p.lives,p.captures,p.deaths])]);
+    if(key===scoreboardKey&&rows.childElementCount===ranked.length)return;
+    scoreboardKey=key;rows.replaceChildren();
     ranked.forEach(p=>{
       const row=document.createElement('div');row.className='score-row'+(p.id===id?' me':'');
       const name=document.createElement('span');name.textContent=(p.is_bot?'✳ ':'')+p.name;
@@ -743,9 +751,6 @@
       const score=document.createElement('b');score.textContent=p.score;
       row.append(dot,name,score);miniRows.append(row);
     });
-    const humans=players.filter(p=>!p.is_bot).length;
-    ui.pilotCount.textContent=humans+' / '+roomCapacity;
-    ui.mapName.textContent=(maps[map]?.name||map||'MOSSWOOD').split(' ')[0].toUpperCase();
   }
   function ownedWeapons(player=localPlayer()){
     const owned=new Set(player?.owned_weapons||['pulse']);
@@ -780,7 +785,7 @@
       button.classList.toggle('reloading',reloadRemaining>.02);
       button.style.setProperty('--reload-progress',Math.max(0,Math.min(1,1-reloadRemaining/reloadDuration)).toFixed(3));
       const ammoLabel=!ammo||ammo.mag<0?'∞':ammo.mag+' / '+ammo.reserve;
-      button.querySelector('.weapon-ammo').textContent=ammoLabel;
+      setText(button.querySelector('.weapon-ammo'),ammoLabel);
       button.setAttribute('aria-label',(weapons[key]?.slot||key)+' '+(weapons[key]?.name||key)+' '+ammoLabel);
     }
   }
@@ -1062,7 +1067,7 @@
       privatePlayer=null;privateVotedMap=Object.prototype.hasOwnProperty.call(message,'voted_map')?message.voted_map:null;lastStateMessage=null;
       winner=null;resultShown=false;pingValue=0;damageFlash=0;hitConfirm=0;cameraKickX=0;cameraKickY=0;spectatorId=null;replayFrames=[];ui.matchResult?.classList.add('hidden');cameraShake=0;screenShake=0;explosionFlash=0;weaponRecoil.clear();projectileTrails.clear();previousProjectileIds.clear();projectiles=[];particles=[];rings=[];muzzles=[];damageNumbers=[];resources=[];resourceSpawns=[];players=[];
       privatePlayer=privatePlayerFields((message.players||[]).find(player=>player.id===id));
-      started=true;document.body.classList.toggle('spectator-mode',spectatorMode);document.body.classList.add('in-match');startedAt=performance.now();last=startedAt;latestFeedId=0;clearStage();warmSprites();applyState(message);
+      started=true;document.body.classList.toggle('spectator-mode',spectatorMode);document.body.classList.add('in-match');startedAt=last=fpsWindowAt=performance.now();fpsFrames=stateMsgs=0;quality.restUntil=Math.max(quality.restUntil,startedAt+3000);latestFeedId=0;clearStage();warmSprites();applyState(message);
       ui.start.classList.add('hidden');ui.copyRoom.classList.toggle('hidden',spectatorMode);
       history.replaceState(null,'',location.pathname+'?room='+encodeURIComponent(room));
       ui.state.textContent=liveLabel();ui.status.textContent=spectatorMode?'Spectating '+room:'Joined '+room;
@@ -1156,62 +1161,62 @@
     send({type:'upgrade',upgrade:selectedUpgrade});
   }
   function syncHud(){
-    const p=localPlayer();if(!p){if(spectatorMode){ui.deathBanner.classList.add('hidden');ui.pilotCount.textContent=players.filter(v=>!v.is_bot).length+' / '+roomCapacity;ui.mapName.textContent=(maps[map]?.name||map||'MOSSWOOD').split(' ')[0].toUpperCase();ui.weapon.textContent='Spectator mode';ui.ammo.textContent='—';ui.info.textContent=spectatorTarget?'Target: '+spectatorTarget.name+' · [ ] to switch':'Choose a spectator target';}return;}
+    const p=localPlayer();if(!p){if(spectatorMode){ui.deathBanner.classList.add('hidden');setText(ui.pilotCount,players.filter(v=>!v.is_bot).length+' / '+roomCapacity);setText(ui.mapName,(maps[map]?.name||map||'MOSSWOOD').split(' ')[0].toUpperCase());setText(ui.weapon,'Spectator mode');setText(ui.ammo,'—');setText(ui.info,spectatorTarget?'Target: '+spectatorTarget.name+' · [ ] to switch':'Choose a spectator target');}return;}
     const maximum=Math.max(1,Number(p.max_hp)||(100+(p.upgrades?.vitality||0)*20));
     ui.health.style.width=Math.max(0,Math.min(100,p.hp/maximum*100))+'%';
-    ui.healthNumber.textContent=Math.max(0,p.hp)+' / '+maximum;
+    setText(ui.healthNumber,Math.max(0,p.hp)+' / '+maximum);
     if(ui.armor)ui.armor.style.width=Math.max(0,Math.min(100,(p.armor||0)/(p.max_armor||100)*100))+'%';
     if(ui.energy)ui.energy.style.width=Math.max(0,Math.min(100,(p.energy??0)))+'%';
     ui.deathBanner.classList.toggle('hidden',!p.dead);
-    if(p.dead)ui.deathStatus.textContent='Respawning in '+Math.ceil(p.respawn_in||0)+'s'+(spectatorTarget?' · spectating '+spectatorTarget.name+' · [ ] to switch':'');
+    if(p.dead)setText(ui.deathStatus,'Respawning in '+Math.ceil(p.respawn_in||0)+'s'+(spectatorTarget?' · spectating '+spectatorTarget.name+' · [ ] to switch':''));
     combatFeedback(p);
-    ui.score.textContent=String(p.score||0).padStart(4,'0');ui.kills.textContent=p.kills||0;ui.deaths.textContent=p.deaths||0;
+    setText(ui.score,String(p.score||0).padStart(4,'0'));setText(ui.kills,p.kills||0);setText(ui.deaths,p.deaths||0);
     // ---- progression HUD: level, XP bar and unspent stat points -----------
     const level=Math.max(1,Number(p.level)||1);
     const xp=Math.max(0,Number(p.xp)||0);
     const xpToNext=Math.max(1,Number(p.xp_to_next)||1);
     const levelStart=Number.isFinite(p.xp_start)?Number(p.xp_start):Math.max(0,xp-(xp%xpToNext));
     const statPoints=Math.max(0,Number(p.stat_points??p.skill_points??0));
-    if(ui.levelBadge)ui.levelBadge.textContent='LV '+level;
+    if(ui.levelBadge)setText(ui.levelBadge,'LV '+level);
     if(ui.xpFill){
       const ratio=Math.max(0,Math.min(1,(xp-levelStart)/xpToNext));
       ui.xpFill.style.width=(ratio*100)+'%';
-      ui.xpLabel.textContent=Math.max(0,Math.round(xp-levelStart))+' / '+xpToNext+' XP';
+      setText(ui.xpLabel,Math.max(0,Math.round(xp-levelStart))+' / '+xpToNext+' XP');
     }
-    ui.upgradePoints.textContent='Stat points '+statPoints+' · +2 per level · Space to confirm';
+    setText(ui.upgradePoints,'Stat points '+statPoints+' · +2 per level · Space to confirm');
     ui.confirmUpgrade.disabled=statPoints<1;
     document.querySelectorAll('[data-upgrade]').forEach(button=>{
       const key=button.dataset.upgrade;
       const tier=Number(p.upgrades?.[key]||0);
       const badge=button.querySelector('.upgrade-tier');
-      if(badge)badge.textContent=tier+'/8';
+      if(badge)setText(badge,tier+'/8');
       button.classList.toggle('maxed',tier>=8);
       const meta=UPGRADE_META[key];
       if(meta)button.title=meta.label+' · '+meta.hint+' (1 point per level, currently '+tier+'/'+MAX_UPGRADE_TIER+')';
     });
-    ui.pilotCount.textContent=players.filter(v=>!v.is_bot).length+' / '+roomCapacity;
-    ui.mapName.textContent=(maps[map]?.name||map||'MOSSWOOD').split(' ')[0].toUpperCase();
+    setText(ui.pilotCount,players.filter(v=>!v.is_bot).length+' / '+roomCapacity);
+    setText(ui.mapName,(maps[map]?.name||map||'MOSSWOOD').split(' ')[0].toUpperCase());
     const w=weapons[p.weapon]||weapons.pulse||{};
     updateWeaponRack(p);
     const switchRemaining=Math.max(0,Number(p.switch_remaining)||0);
     ui.weapon.classList.toggle('switching',switchRemaining>.02);
-    ui.weapon.textContent=(w.name||p.weapon||'PULSE NEEDLE').toUpperCase();
-    const ammo=p.ammo?.[p.weapon];ui.ammo.textContent=!ammo||ammo.mag<0||ammo.mag>1000?'∞':ammo.mag+' / '+ammo.reserve;
+    setText(ui.weapon,(w.name||p.weapon||'PULSE NEEDLE').toUpperCase());
+    const ammo=p.ammo?.[p.weapon];setText(ui.ammo,!ammo||ammo.mag<0||ammo.mag>1000?'∞':ammo.mag+' / '+ammo.reserve);
     const reloadRemaining=Math.max(0,Number(ammo?.reload_remaining)||0),reloadDuration=Math.max(.01,Number(w.reload)||.01),noReserve=Boolean(ammo&&ammo.mag===0&&ammo.reserve===0);
     if(ui.reloadStatus&&ui.reloadFill&&ui.reloadLabel){
       const reloading=reloadRemaining>.02;
       ui.reloadStatus.classList.toggle('hidden',!reloading&&!noReserve);ui.reloadStatus.classList.toggle('empty',!reloading&&noReserve);
       ui.reloadFill.style.setProperty('--reload-progress',(reloading?Math.max(0,Math.min(100,(1-reloadRemaining/reloadDuration)*100)):0)+'%');
-      ui.reloadLabel.textContent=reloading?'Reloading '+reloadRemaining.toFixed(1)+'s':'No reserve ammo';
+      setText(ui.reloadLabel,reloading?'Reloading '+reloadRemaining.toFixed(1)+'s':'No reserve ammo');
     }
     const weaponInfo=w.kind==='heal_beam'?'HEAL BEAM / '+(w.damage||0)+' HP · SELF '+(w.self_heal||0):
       (w.kind||'pulse').toUpperCase()+' / '+(w.damage||0)+' DMG'+(w.alternate?(p.alternate_fire?' · ENERGY ORB':' · HOLD Y'):'');
-    ui.info.textContent=switchRemaining>.02?'Switching '+switchRemaining.toFixed(1)+'s · '+weaponInfo:weaponInfo;
+    setText(ui.info,switchRemaining>.02?'Switching '+switchRemaining.toFixed(1)+'s · '+weaponInfo:weaponInfo);
 
     const now=performance.now();ui.dash.style.width=Math.max(0,Math.min(100,100-(dashReadyAt-now)/dashCooldown()*100))+'%';
     const elapsed=replayMode?Math.floor(replayElapsed/1000):Math.max(0,Math.ceil(roundRemaining!==null?roundRemaining:roundElapsed));
     ui.timer.title=roundRemaining!==null?'Time left in this match':'Time elapsed in this match';
-    ui.timer.textContent=String(Math.floor(elapsed/60)).padStart(2,'0')+':'+String(elapsed%60).padStart(2,'0');
+    setText(ui.timer,String(Math.floor(elapsed/60)).padStart(2,'0')+':'+String(elapsed%60).padStart(2,'0'));
   }
   // ===== Renderer ==========================================================
   // scene.js paints a map once and sprites.js paints every figure once. Per
@@ -1222,13 +1227,15 @@
   //
   // Static art (ground tiles, wall tops, foliage) is resampled once for the
   // exact device scale and then copied 1:1. That keeps every art pixel the
-  // same size on any window while the camera glides.
+  // same size on any window while the camera glides. A frame resamples only a
+  // few pieces; the others are drawn straight from the art until their turn, so
+  // a new window size or a new corner of the map never makes the game wait.
   const Scene=window.MorrowScene,Art=window.MorrowSprites,PX=Scene.ART,TILE=512;
   const view={s:1,ox:0,oy:0};
   const tiles=new Map(),sceneCache=new Map(),sceneJobs=new Set(),motion=new Map();
-  const quality={level:0,slow:0,good:0,trial:null,restUntil:0,rest:30000};
+  const quality={level:0,mean:60,slow:0,good:0,trial:null,restUntil:0,rest:30000};
   const resampler=document.createElement('canvas'),lightMap=document.createElement('canvas'),lightCtx=lightMap.getContext('2d');
-  let scene=null,sceneDef=null,sceneWorker=null,frameNo=0,frameAt=0,poses=[],ghosts=[],remains=[],scorches=[],motes=[],vignette=null,idleId=null,idleAt=0;
+  let scene=null,sceneDef=null,sceneWorker=null,frameNo=0,frameAt=0,spare=0,poses=[],ghosts=[],remains=[],scorches=[],motes=[],vignette=null,idleId=null,idleAt=0;
   // Light over each map. White means "as painted"; lamps, shots and blasts add
   // brightness back on top, which is what makes them feel hot.
   const MOOD={tidal:{sky:'#93abc4',mote:'firefly'},glass:{sky:'#d8cdbd',mote:'pollen'},ember:{sky:'#a08ba6',mote:'leaf'}};
@@ -1295,6 +1302,7 @@
   function groundTile(col,row){
     const key=col*4096+row,known=tiles.get(key);
     if(known){known.used=frameNo;return known.image}
+    if(spare<1)return null;spare-=1;
     const image=document.createElement('canvas');image.width=image.height=TILE;
     const g=image.getContext('2d',{alpha:false}),k=view.s*PX;
     g.fillStyle=scene.void;g.fillRect(0,0,TILE,TILE);
@@ -1304,7 +1312,12 @@
   function drawGround(){
     deviceSpace();
     const left=Math.floor(-view.ox/TILE),top=Math.floor(-view.oy/TILE),right=Math.floor((canvas.width-1-view.ox)/TILE),bottom=Math.floor((canvas.height-1-view.oy)/TILE);
-    for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++)ctx.drawImage(groundTile(col,row),view.ox+col*TILE,view.oy+row*TILE);
+    for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++){
+      const image=groundTile(col,row),x=view.ox+col*TILE,y=view.oy+row*TILE,side=TILE/(view.s*PX);
+      if(image){ctx.drawImage(image,x,y);continue}
+      ctx.fillStyle=scene.void;ctx.fillRect(x,y,TILE,TILE);
+      ctx.imageSmoothingEnabled=false;ctx.drawImage(scene.ground,col*side,row*side,side,side,x,y,TILE,TILE);ctx.imageSmoothingEnabled=true;
+    }
     const room=(right-left+3)*(bottom-top+3);
     if(tiles.size>room){const old=[...tiles].sort((a,b)=>a[1].used-b[1].used);for(let i=0;i<old.length-room;i++)tiles.delete(old[i][0])}
   }
@@ -1513,18 +1526,22 @@
       else if(top.kind==='bush'){const [x,y,w,h]=top.rect;if(poses.some(q=>q.x>x-6&&q.x<x+w+6&&q.y>y-6&&q.y<y+h+6))target=.5}
       top.alpha=top.alpha===undefined?target:soft(top.alpha,target,11,dt);
       const k=view.s*PX;
-      if(top.scale!==k){
-        const x=top.x*k,y=top.y*k;top.px=Math.floor(x);top.py=Math.floor(y);top.hd=top.hd||document.createElement('canvas');
+      if(top.scale!==k&&spare>0){
+        spare-=1;const x=top.x*k,y=top.y*k;top.px=Math.floor(x);top.py=Math.floor(y);top.hd=top.hd||document.createElement('canvas');
         top.hd.width=Math.ceil(x-top.px+top.c.width*k);top.hd.height=Math.ceil(y-top.py+top.c.height*k);
         resample(top.hd.getContext('2d'),top.c,0,0,top.c.width,top.c.height,k,x-top.px,y-top.py);top.scale=k;
       }
-      deviceSpace();ctx.globalAlpha=top.alpha;ctx.drawImage(top.hd,view.ox+top.px,view.oy+top.py);ctx.globalAlpha=1;worldSpace();
+      deviceSpace();ctx.globalAlpha=top.alpha;
+      if(top.scale===k)ctx.drawImage(top.hd,view.ox+top.px,view.oy+top.py);
+      else{ctx.imageSmoothingEnabled=false;ctx.drawImage(top.c,view.ox+top.x*k,view.oy+top.y*k,top.c.width*k,top.c.height*k);ctx.imageSmoothingEnabled=true}
+      ctx.globalAlpha=1;worldSpace();
     }
   }
 
   // --- light -----------------------------------------------------------------------
+  const lit=()=>!displaySettings.lowEffects&&quality.level<3;
   function drawLight(now){
-    if(displaySettings.lowEffects||quality.level>2)return;
+    if(!lit())return;
     const w=Math.ceil(W/6),h=Math.ceil(H/6);if(lightMap.width!==w||lightMap.height!==h){lightMap.width=w;lightMap.height=h}
     const g=lightCtx;g.setTransform(1,0,0,1,0,0);g.globalAlpha=1;g.globalCompositeOperation='source-over';g.fillStyle=mood().sky;g.fillRect(0,0,w,h);
     const kx=w/canvas.width,ky=h/canvas.height;g.setTransform(view.s*kx,0,0,view.s*ky,view.ox*kx,view.oy*ky);g.globalCompositeOperation='lighter';
@@ -1536,7 +1553,11 @@
     for(const shot of liveShots())if(lookFor(shot).glow)lamp(g,projectileTint(shot),shot.x,shot.y,lookFor(shot).glow*3,.62);
     for(const flash of muzzles)lamp(g,flash.color||'#ffe9b0',flash.x,flash.y,170,flash.life/flash.max*.8);
     for(const ring of rings)if(ring.blast&&ring.layer==='main')lamp(g,'#ffb35c',ring.x,ring.y,ring.blast*4.4,(ring.life/ring.max)**1.3);
-    g.setTransform(1,0,0,1,0,0);g.globalAlpha=1;
+    // A near blast lights up the whole view. As a veil over the finished picture
+    // the same flash would cost another full pass.
+    g.setTransform(1,0,0,1,0,0);
+    if(explosionFlash>0){g.globalAlpha=Math.min(.6,explosionFlash*.7);g.fillStyle='#ffd9a0';g.fillRect(0,0,w,h)}
+    g.globalAlpha=1;
     if(!vignette){
       vignette=document.createElement('canvas');vignette.width=vignette.height=128;const v=vignette.getContext('2d'),fade=v.createRadialGradient(64,64,34,64,64,92);
       fade.addColorStop(0,'#ffffff');fade.addColorStop(1,'#6d7486');v.fillStyle=fade;v.fillRect(0,0,128,128);
@@ -1770,7 +1791,7 @@
   let redEdge=null;
   function drawScreenFeedback(){
     screenSpace();const me=localPlayer();
-    if(explosionFlash>0){ctx.fillStyle='rgba(255,196,120,'+Math.min(.2,explosionFlash*.24)+')';ctx.fillRect(0,0,W,H)}
+    if(explosionFlash>0&&!lit()){ctx.fillStyle='rgba(255,196,120,'+Math.min(.2,explosionFlash*.24)+')';ctx.fillRect(0,0,W,H)}
     const low=me&&!me.dead&&!spectatorMode&&me.hp<(me.max_hp||100)*.3?.34+Math.sin(performance.now()/210)*.12:0,hurt=Math.max(low,damageFlash);
     if(hurt>0){
       if(!redEdge){redEdge=document.createElement('canvas');redEdge.width=redEdge.height=128;const g=redEdge.getContext('2d'),fade=g.createRadialGradient(64,64,38,64,64,90);fade.addColorStop(0,'rgba(214,38,32,0)');fade.addColorStop(1,'rgba(214,38,32,.9)');g.fillStyle=fade;g.fillRect(0,0,128,128)}
@@ -1811,8 +1832,11 @@
     if(!Number.isFinite(player.x)||!Number.isFinite(player.y))return false;
     return visibleRect(player.x,player.y,0,0,0);
   }
+  let minimapAt=0;
   function drawMinimap(){
     if(!displaySettings.minimap||!started)return;
+    // At a tenth of the size everything moves a tenth as fast: 25 times a second do.
+    if(spare<Infinity&&frameAt>=minimapAt&&frameAt-minimapAt<38)return;minimapAt=frameAt;
     const base=ensureMinimapStatic(),k=.1,dot=(x,y,r,color)=>{miniCtx.fillStyle='#0d1418';miniCtx.beginPath();miniCtx.arc(x*k,y*k,r+1.6,0,Math.PI*2);miniCtx.fill();miniCtx.fillStyle=color;miniCtx.beginPath();miniCtx.arc(x*k,y*k,r,0,Math.PI*2);miniCtx.fill()};
     miniCtx.globalAlpha=1;miniCtx.drawImage(base,0,0);
     for(const marker of pickupSpawns){miniCtx.globalAlpha=marker.available?1:.3;miniCtx.fillStyle=weapons[marker.weapon]?.color||'#f0dc83';miniCtx.fillRect(marker.x*k-2,marker.y*k-2,4,4)}
@@ -1857,9 +1881,9 @@
   }
 
   // --- one frame ----------------------------------------------------------------------------------
-  function draw(dt=1/60,now=performance.now()){
+  function draw(dt=1/60,now=performance.now(),still=false){
     // One clock per frame: the walk, the glides and the shots all use it.
-    const drawStarted=performance.now();frameNo+=1;frameAt=now;
+    const drawStarted=performance.now();frameNo+=1;frameAt=now;spare=still?Infinity:3;
     advanceWalk(now);updateCamera(dt);updateWeaponRecoil(dt);updateDamageFeedback(dt);
     cameraShake=Math.max(0,cameraShake-dt*26);
     // Two out-of-step waves shake the view: strong, but the eye can follow it.
@@ -1880,26 +1904,28 @@
     drawFrameMs=performance.now()-drawStarted;drawCostMs=drawCostMs*.9+drawFrameMs*.1;
   }
   // If this machine cannot keep up, give up resolution first and light last.
-  // Every change is a trial: a step down stays only if it really helped, and a
-  // calm stretch earns a step back up. One busy moment must not leave the
-  // picture coarse for the rest of the evening.
+  // On a fast screen the first, mild step comes as soon as a quarter of its pace
+  // is missing; anything more waits until play itself suffers. Every change is a
+  // trial: a step down stays only if it really helped, and a calm stretch earns a
+  // step back up. One busy moment must not leave the picture coarse all evening.
   function setQuality(level){quality.level=level;quality.slow=quality.good=0;fitCanvas()}
   function governQuality(now){
     if(document.hidden||!started||replayMode){quality.slow=quality.good=0;quality.trial=null;return}
-    const trial=quality.trial;
+    const trial=quality.trial,pace=1000/refresh/Math.max(1,Math.ceil(1000/MAX_RENDER_FPS/refresh-.5));
     if(trial){
       // The first half second still carries the cost of the change itself.
       if(trial.n++<1)return;
       trial.sum+=fpsValue;if(trial.n<5)return;
-      const fps=trial.sum/4,worked=trial.step>0?fps>trial.before*1.12:fps>=52;quality.trial=null;
+      const fps=trial.sum/4,worked=trial.step>0?fps>trial.before*1.12:fps>=(quality.level?52:Math.max(52,pace*.8));quality.trial=null;
       // Ask less and less often, so a failed try is not seen every minute.
       if(!worked){setQuality(quality.level-trial.step);quality.rest=Math.min(600000,quality.rest*2);quality.restUntil=now+quality.rest}
       return;
     }
-    quality.slow=fpsValue<46?quality.slow+1:0;quality.good=fpsValue>=57?quality.good+1:0;
-    if(now<quality.restUntil)return;
+    quality.mean+=(fpsValue-quality.mean)*.3;if(now<quality.restUntil)return;
+    quality.slow=Math.max(0,quality.slow+(fpsValue<(quality.level?46:Math.max(46,pace*.75))?1:-1));
+    quality.good=fpsValue>=(quality.level>1?57:Math.max(57,pace*.93))?quality.good+1:0;
     const step=quality.slow>=4&&quality.level<3?1:quality.good>=16&&quality.level>0?-1:0;
-    if(step){quality.trial={step,before:fpsValue,sum:0,n:0};setQuality(quality.level+step)}
+    if(step){quality.trial={step,before:quality.mean,sum:0,n:0};setQuality(quality.level+step)}
   }
   // Behind the lobby the camera drifts over the selected map.
   function idleLoop(now){
@@ -1910,7 +1936,7 @@
   const stillPlease=window.matchMedia?.('(prefers-reduced-motion: reduce)');
   function startIdle(){
     if(started||replayMode)return;
-    if(stillPlease?.matches){draw();return}
+    if(stillPlease?.matches){draw(undefined,undefined,true);return}
     if(idleId===null)idleId=requestAnimationFrame(idleLoop);
   }
   function loop(now){
@@ -1924,12 +1950,15 @@
   }
   // Draw on every n-th refresh of the screen, as close to the target rate as
   // that allows: 120 on a 240 Hz panel, 144 on 144 Hz, 60 on 60 Hz. A cap that
-  // ignores the screen's rhythm gives uneven frames, and scrolling judders.
-  let beats=[],beatAt=0,beat=0,drawEvery=1;
+  // ignores the screen's rhythm gives uneven frames, and scrolling judders. After
+  // a late frame the very next refresh counts, so a slow moment never gets slower.
+  let beats=[],beatAt=0,refresh=1000/60,drawnAt=0;
   function onBeat(now){
     if(beatAt)beats.push(now-beatAt);beatAt=now;
-    if(beats.length>=60){beats.sort((a,b)=>a-b);drawEvery=Math.max(1,Math.round(1000/Math.max(1,beats[12])/MAX_RENDER_FPS));beats=[]}
-    beat=(beat+1)%drawEvery;return beat===0;
+    // Remember the screen's best pace: under load the refreshes come late, too.
+    if(beats.length>=60){beats.sort((a,b)=>a-b);refresh=Math.min(beats[12],refresh*1.02);beats=[]}
+    if(now-drawnAt<1000/MAX_RENDER_FPS-refresh/2)return false;
+    drawnAt=now;return true;
   }
   async function refreshRooms(){
     try{
@@ -2073,5 +2102,5 @@
   canvas.style.imageRendering='auto';fitCanvas();paintSkin();startIdle();
   // So that nobody waits for the sound device on the way into a match.
   window.MorrowAudio?.prepare?.();
-  new ResizeObserver(()=>{if(fitCanvas()&&!started)draw(0)}).observe(canvas.parentElement);
+  new ResizeObserver(()=>{if(fitCanvas()&&!started)draw(0,undefined,true)}).observe(canvas.parentElement);
 })();

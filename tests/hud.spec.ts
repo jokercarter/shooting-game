@@ -238,6 +238,37 @@ test('health reads at a glance and warns when it runs low',async({page})=>{
   await expect(page.locator('[data-ability="repair"]')).not.toHaveAttribute('data-short','');
 });
 
+// Every write lays the page out and paints it again, and a sliding width does so at
+// each refresh of the screen. Together they once halved the frame rate on a laptop.
+test('a HUD with nothing new to say is left alone',async({page})=>{
+  const match=await enter(page);await match.join();match.send({energy:40});
+  await expect(page.locator('.score-row')).toHaveCount(6);
+  // The greeting has to fade first.
+  await expect(page.locator('#toast')).toHaveCSS('opacity','0',{timeout:15000});
+  const watch=page.evaluate(async()=>{
+    const written:string[]=[],sliding=new Set<string>(),end=performance.now()+900;
+    const watcher=new MutationObserver(records=>{for(const {target} of records){
+      const element=target instanceof Element?target:target.parentElement!;
+      if(!element.closest('.perf-label,#timer'))written.push(element.id||element.className);
+    }});
+    watcher.observe(document.querySelector('.arena-frame')!,{subtree:true,childList:true,characterData:true});
+    while(performance.now()<end){
+      await new Promise(requestAnimationFrame);
+      for(const motion of document.getAnimations())if(motion instanceof CSSTransition)sliding.add(((motion.effect as KeyframeEffect).target as Element).id+' '+motion.transitionProperty);
+    }
+    watcher.disconnect();return {written:[...new Set(written)],sliding:[...sliding]};
+  });
+  // Energy keeps filling meanwhile, as it does in every match.
+  for(let energy=41;energy<56;energy+=1){match.send({energy});await page.waitForTimeout(50)}
+  expect(await watch).toEqual({written:[],sliding:[]});
+  expect(await page.locator('#energy-fill').evaluate(element=>Number.parseFloat((element as HTMLElement).style.width))).toBe(55);
+  // Real news still arrives everywhere at once.
+  match.send({score:5000,kills:9});
+  await expect(page.locator('.mini-row').first()).toContainText('5000');
+  await expect(page.locator('.score-row.me b')).toHaveText('5000');
+  await expect(page.locator('#kills')).toHaveText('9');
+});
+
 test('the HUD stays complete when hud.js does not load',async({page})=>{
   await page.route('**/arena/hud.js**',route=>route.abort());
   const match=await enter(page);await match.join();
