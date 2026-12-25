@@ -356,6 +356,30 @@ test('ten rounds a second pass the limiter one by one',async({page})=>{
   expect(flame.audible,'puffs overlap into one roar').toBeGreaterThan(.2);
 });
 
+test('preparing opens the device in silence, and the first press only wakes it',async({page})=>{
+  await page.evaluate(installCensus);
+  await load(page);
+  await page.evaluate(()=>window.MorrowAudio.prepare());
+  await expect.poll(()=>page.evaluate(()=>window.census.contexts),{timeout:20_000}).toBe(1);
+  // Nobody has touched the page yet: it stays silent and nothing piles up.
+  const before=await page.evaluate(async()=>{
+    const audio=window.MorrowAudio;audio.setAmbience('tidal');
+    for(let i=0;i<8;i++){audio.play('ui_hover',{own:true});await new Promise(done=>setTimeout(done,40))}
+    return{created:window.census.created,...audio._stats()};
+  });
+  expect(before).toMatchObject({created:0,played:0,ambience:null,state:'suspended'});
+  await page.evaluate(()=>document.addEventListener('pointerdown',()=>window.MorrowAudio.unlock()));
+  await page.mouse.click(20,20);
+  await expect.poll(async()=>(await stats(page)).state).toBe('running');
+  await expect.poll(async()=>(await stats(page)).ambience).toBe('tidal');
+  expect(await page.evaluate(()=>window.census.contexts)).toBe(1);
+  // With the sound off there is no reason to open a device at all.
+  await page.evaluate(installCensus);await load(page);
+  await page.evaluate(()=>{const audio=window.MorrowAudio;audio.setVolume(0);audio.prepare()});
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(()=>({contexts:window.census.contexts,state:window.MorrowAudio._stats().state}))).toEqual({contexts:0,state:null});
+});
+
 test('volume zero creates no nodes and hiding the page suspends',async({page})=>{
   await page.evaluate(installCensus);
   await load(page);
@@ -432,5 +456,13 @@ test('bad input and missing Web Audio never throw',async({page})=>{
 
 test('the module ships no external audio',()=>{
   const source=readFileSync(MODULE,'utf8');
-  expect(source).not.toMatch(/fetch\(|XMLHttpRequest|decodeAudioData|new Audio\(|data:audio|\.(mp3|ogg|wav)\b/);
+  expect(source).not.toMatch(/fetch\(|XMLHttpRequest|decodeAudioData|\.(mp3|ogg|wav)\b/);
+  // The one clip is a tenth of a second of silence. Loading it wakes the sound
+  // device in the background; it is never played.
+  expect(source.match(/new Audio\(/g)).toHaveLength(1);
+  expect(source.match(/data:audio/g)).toHaveLength(1);
+  expect(source).not.toMatch(/\.play\(/);
+  const [,head,body,times]=source.match(/data:audio\/wav;base64,([\w+/]+)'\+'([\w+/]+)'\.repeat\((\d+)\)/)!;
+  const samples=Buffer.from(head+body.repeat(Number(times)),'base64').subarray(44);
+  expect(samples.length).toBe(802);expect(samples.every(level=>level===128)).toBe(true);
 });

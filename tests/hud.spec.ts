@@ -22,23 +22,24 @@ const rivals=(count:number)=>Array.from({length:count},(_,index)=>pilot({
 const CROWDED={hp:214,max_hp:260,score:128450,kills:214,deaths:109,level:28,xp:9020,xp_start:8800,xp_to_next:1240,weapon:'rotary',owned_weapons:Object.keys(WEAPONS)};
 const FEED=['Rival number 1 tagged out Pilot','Rival number 2: meet me at the north bridge, I have spare armor','Rival number 3 picked up Comet Driver','Pilot tagged out Rival number 4','Rival number 5 reached level 4'];
 
-async function enter(page:Page){
+async function enter(page:Page,query=''){
   const definitions=await (await page.request.get('/api/arena/maps')).json();
   const maps=Object.fromEntries(definitions.map(({id,...definition}:any)=>[id,definition]));
   const weapons=Object.fromEntries(Object.entries(WEAPONS).map(([key,[name,slot,clip]])=>[key,{name,slot,clip,kind:'bolt',damage:28,reload:3,color:'#8de36c'}]));
-  let server:any,feedId=0;
+  let server:any,feedId=0;const heard:any[]=[];
   const state=(patch:any={},extra:any={},crowd=5)=>({type:'state',room:'HUDLAB',mode:'normal',mode_name:'Free-for-All',map:'tidal',round_number:1,round_elapsed:75,round_remaining:405,
     capacity:20,state_interval_ms:50,projectiles:[],winner:null,feed:[],players:[pilot(patch),...rivals(crowd)],...extra});
   await page.addInitScript(()=>localStorage.setItem('morrow-fields-guide-v1','done'));
   await page.routeWebSocket(/\/arena\/ws(\?.*)?$/,socket=>{
     server=socket;
     socket.onMessage(raw=>{
-      const message=JSON.parse(String(raw));
+      const message=JSON.parse(String(raw));heard.push(message);
       if(message.type==='join')socket.send(JSON.stringify({...state(),type:'welcome',id:message.spectator?'watcher':'local',spectator:message.spectator,maps,weapons}));
     });
   });
-  await page.goto('/arena/');
+  await page.goto('/arena/'+query);
   return {
+    heard,
     join:async()=>{await page.getByRole('button',{name:'Enter the arena'}).click();await expect(page.getByText('LIVE FRONTIER',{exact:true})).toBeVisible()},
     send:(patch:any={},extra:any={},crowd=5)=>server.send(JSON.stringify(state(patch,extra,crowd))),
     // Feed lines expire after a few seconds, so each measurement brings its own.
@@ -91,6 +92,62 @@ test('HUD groups never overlap and leave the middle of the field open',async({pa
       await page.locator('#feed').evaluate(feed=>feed.replaceChildren());
     }
   }
+});
+
+test('a pilot at the edge of the map is never under a phone panel',async({page})=>{
+  const match=await enter(page,'?test-reconnect');await match.join();
+  for(const [width,height] of [[390,844],[844,390]] as const){
+    await page.setViewportSize({width,height});
+    for(const [x,y] of [[110,108],[1500,108],[2890,108],[110,1892],[1500,1892],[2890,1892]] as const){
+      match.send({x,y});
+      const covered=await page.evaluate(async([x,y])=>{
+        const project=(window as any).__morrowTestProject;
+        for(let still=0,last=NaN;still<6;){
+          await new Promise(requestAnimationFrame);
+          const now=project(x,y).x+project(x,y).y;still=Math.abs(now-last)<.1?still+1:0;last=now;
+        }
+        const head=project(x-14,y-40),feet=project(x+14,y+8);
+        const panels=[...document.querySelectorAll<HTMLElement>('.tally,#copy-room,.vitals,.match-state,#settings,#restart,.minimap-panel,.upgrade-box,.weapon-readout,.weapon-slot,.ability')]
+          .filter(panel=>panel.checkVisibility({visibilityProperty:true}))
+          .filter(panel=>{const box=panel.getBoundingClientRect();return box.left<feet.x&&box.right>head.x&&box.top<feet.y&&box.bottom>head.y});
+        return [...panels.map(panel=>panel.id||panel.className),...head.inside&&feet.inside?[]:['outside the window']];
+      },[x,y]);
+      expect(covered,`pilot at ${x},${y} in ${width}x${height}`).toEqual([]);
+    }
+  }
+});
+
+test('a second thumb presses HUD buttons while the first one walks',async({browser})=>{
+  const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true}),page=await context.newPage();
+  const match=await enter(page);await match.join();
+  await expect(page.locator('.weapon-slot')).toHaveCount(4);
+  const cdp=await context.newCDPSession(page),thumb={x:80,y:420,id:1},walking={...thumb,x:130};
+  const touch=(type:'touchStart'|'touchMove'|'touchEnd',touchPoints:any[])=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+  const heard=(type:string)=>match.heard.filter(message=>message.type===type);
+  await touch('touchStart',[thumb]);await touch('touchMove',[walking]);
+  const down=[walking];
+  for(const selector of ['[data-ability="dash"]','.weapon-slot[data-weapon="rotary"]']){
+    const box=(await page.locator(selector).boundingBox())!;
+    down.push({x:box.x+box.width/2,y:box.y+box.height/2,id:down.length+1});
+    await touch('touchStart',down);
+  }
+  await expect.poll(()=>heard('weapon').map(message=>message.weapon)).toEqual(['rotary']);
+  expect(heard('ability').map(message=>message.ability)).toEqual(['dash']);
+  expect(heard('input').at(-1).x).toBeGreaterThan(.5);
+  await touch('touchEnd',[]);
+  await expect.poll(()=>heard('input').at(-1).x).toBe(0);
+  await context.close();
+});
+
+test('an empty duel says that it waits for a second pilot',async({page})=>{
+  const match=await enter(page);await match.join();
+  match.send({},{mode:'duel',capacity:2},0);
+  await expect(page.locator('#state-label')).toHaveText('WAITING FOR RIVAL');
+  match.send({},{mode:'duel',capacity:2},1);
+  await expect(page.locator('#state-label')).toHaveText('LIVE FRONTIER');
+  await expect(page.locator('#toast')).toHaveText('Your rival is here');
+  match.send({},{mode:'duel',capacity:2,winner:'local'},0);
+  await expect(page.locator('#state-label')).toHaveText('MATCH COMPLETE');
 });
 
 test('the labels that used to be covered are readable again',async({page})=>{

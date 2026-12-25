@@ -75,5 +75,5 @@
 
 ## 8. 范围之外
 
-- 战斗界面和大厅的样式在 `public/arena/game.css`，本文不涉及。
+- 战斗界面和大厅的样式在 `public/arena/game.css`，动态效果在 `public/arena/hud.js`；声音在 `public/arena/audio.js`。本文不涉及。
 - `public/arena/generated/` 和 `tools/build_art_kit.py` 属于 v1，前端已不再引用。文件暂时保留。

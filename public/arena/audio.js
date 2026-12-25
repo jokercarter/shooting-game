@@ -704,13 +704,29 @@
 
   function guard(action){return(...args)=>{try{return action(...args)}catch{return undefined}}}
 
+  function openDevice(){
+    const Context=window.AudioContext||window.webkitAudioContext;
+    if(!Context)return false;
+    ctx=new Context({latencyHint:'interactive'});buses=null;ambience=null;voices=[];
+    return true;
+  }
+  // Opening the sound device can hold the page up for more than a second. Loading
+  // a silent clip makes the browser start its sound service in the background, and
+  // then the device opens at once. Nothing sounds before unlock().
+  const SILENCE='data:audio/wav;base64,UklGRkYDAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSIDAACA'+'gICA'.repeat(267);
+  let warmer=null;
+  const prepare=guard(()=>{
+    if(ctx||warmer||volume<=0)return;
+    warmer=new Audio();warmer.muted=true;warmer.preload='auto';
+    warmer.addEventListener('canplaythrough',guard(()=>{
+      if(!ctx&&openDevice())ctx.suspend().catch(()=>{});
+      warmer.removeAttribute('src');warmer.load();
+    }),{once:true});
+    warmer.src=SILENCE;
+  });
   let watchingPage=false;
   const unlock=guard(()=>{
-    if(!ctx||ctx.state==='closed'){
-      const Context=window.AudioContext||window.webkitAudioContext;
-      if(!Context)return;
-      ctx=new Context({latencyHint:'interactive'});buses=null;ambience=null;voices=[];
-    }
+    if((!ctx||ctx.state==='closed')&&!openDevice())return;
     if(!watchingPage&&typeof document!=='undefined'){
       watchingPage=true;document.addEventListener('visibilitychange',guard(syncRunning));
     }
@@ -802,7 +818,7 @@
   }
 
   window.MorrowAudio={
-    unlock,setVolume,setListener,play,setAmbience,
+    prepare,unlock,setVolume,setListener,play,setAmbience,
     _render:(name,options,sampleRate)=>renderOffline(name,options,sampleRate).catch(()=>null),
     _stats:()=>({...counters,active:voices.filter(voice=>!voice.ambient).length,ambience:ambience?ambience.map:null,
       state:ctx?ctx.state:null}),

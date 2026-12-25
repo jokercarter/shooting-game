@@ -6,11 +6,21 @@
   // more of the field than anyone else.
   const VIEW_AREA = 960*640, MAX_BACKING = 4.1e6;
   let W = 960, H = 640;
+  // A phone's HUD covers part of the view. Upright, the camera centres the pilot in
+  // what is left; it may also look a little past the map, so nobody who walks
+  // along the edge hides under a panel.
+  let phoneShift=0,phoneTop=0,phoneBottom=0,phoneRight=0;
   function fitCanvas(){
     const frame=canvas.parentElement,wide=frame.clientWidth,tall=frame.clientHeight;
     if(!wide||!tall)return false;
     const oldW=W,oldH=H;H=Math.sqrt(VIEW_AREA*tall/wide);W=VIEW_AREA/H;
     mouse.x*=W/oldW;mouse.y*=H/oldH;
+    // What the panels take on each side (CSS px, as in game.css), in world px. The
+    // outermost tiles leave 66 above a pilot, 98 below and 96 to the right.
+    const upright=wide<=600&&tall>480,flat=tall<=480,unit=W/wide/CAMERA_ZOOM;
+    const above=(upright?206:flat?110:0)*unit,below=(upright||flat?120:0)*unit;
+    phoneShift=upright?(above-below)/2:0;phoneTop=Math.max(0,above-66);
+    phoneBottom=Math.max(0,below-98);phoneRight=Math.max(0,(flat?136:0)*unit-96);
     let scale=Math.min(2.5,Math.max(1,window.devicePixelRatio||1))*[1,.8,.66,.66][quality.level];
     scale*=Math.min(1,Math.sqrt(MAX_BACKING/(wide*tall*scale*scale)));
     const width=Math.max(1,Math.round(wide*scale)),height=Math.max(1,Math.round(tall*scale));
@@ -374,7 +384,7 @@
   }
   function updateCamera(dt=1/60){
     const own=localPlayer(),viewHalfW=W/(2*CAMERA_ZOOM),viewHalfH=H/(2*CAMERA_ZOOM);
-    const inside=(value,half,size)=>half*2>=size?size/2:Math.max(half,Math.min(size-half,value));
+    const inside=(value,half,size,before=0,after=0)=>half*2>=size?size/2:Math.max(half-before,Math.min(size-half+after,value));
     if(!started&&!replayMode){
       // Lobby backdrop: a slow drift over the selected map.
       const t=stillPlease?.matches?0:performance.now()/1000;
@@ -400,8 +410,8 @@
     window.MorrowAudio?.setListener(point.x,point.y);
     const mouseBiasX=Math.max(-1,Math.min(1,(mouse.x-W/2)/(W*.5)));
     const mouseBiasY=Math.max(-1,Math.min(1,(mouse.y-H/2)/(H*.5)));
-    const targetX=inside(point.x+mouseBiasX*CAMERA_MOUSE_LOOK_AHEAD,viewHalfW,WORLD_W);
-    const targetY=inside(point.y+mouseBiasY*CAMERA_MOUSE_LOOK_AHEAD,viewHalfH,WORLD_H);
+    const targetX=inside(point.x+mouseBiasX*CAMERA_MOUSE_LOOK_AHEAD,viewHalfW,WORLD_W,0,phoneRight);
+    const targetY=inside(point.y+mouseBiasY*CAMERA_MOUSE_LOOK_AHEAD-phoneShift,viewHalfH,WORLD_H,phoneTop,phoneBottom);
     // Time-based easing: the camera follows equally fast at 30 and 144 fps.
     const pull=Math.hypot(point.x-cameraX,point.y-cameraY)>900?1:1-Math.exp(-dt*12);
     cameraX+=(targetX-cameraX)*pull;cameraY+=(targetY-cameraY)*pull;
@@ -774,6 +784,9 @@
       button.setAttribute('aria-label',(weapons[key]?.slot||key)+' '+(weapons[key]?.name||key)+' '+ammoLabel);
     }
   }
+  // A duel has no bots: until a second pilot comes there is nobody to fight.
+  const awaitingRival=()=>mode==='duel'&&!spectatorMode&&players.length<2;
+  const liveLabel=()=>spectatorMode?'SPECTATING':awaitingRival()?'WAITING FOR RIVAL':'LIVE FRONTIER';
   function applyState(message){
     lastStateMessage=message;
     let freshRound=false;
@@ -783,7 +796,7 @@
         privatePlayer=null;privateVotedMap=null;latestFeedId=0;lastHitId=null;ownDeathAt=0;
         clearTimeout(damageTimer);ui.damageDirection.classList.add('hidden');
         projectileTrails.clear();previousProjectileIds.clear();projectiles=[];particles=[];rings=[];damageNumbers=[];dashReadyAt=0;
-        ui.state.textContent=spectatorMode?'SPECTATING':'LIVE FRONTIER';toast('New match · Levels and upgrades reset');
+        ui.state.textContent=liveLabel();toast('New match · Levels and upgrades reset');
       }
       roundNumber=message.round_number;
     }
@@ -824,6 +837,7 @@
     // from yourself. Keep your own walk until the private patch arrives.
     if(mine&&!located&&!mine.dead&&walk.on){mine.x=walk.x;mine.y=walk.y}
     players=incomingPlayers;
+    if(mode==='duel'&&!winner&&ui.state.textContent!==liveLabel()){ui.state.textContent=liveLabel();if(players.length>1)toast('Your rival is here')}
     updateInputInterval();
     recordReplayState({...message,players:incomingPlayers});
     if(message.winner){renderMatchResult(message.winner);renderMapVote({...message,voted_map:privateVotedMap})}
@@ -1051,9 +1065,9 @@
       started=true;document.body.classList.toggle('spectator-mode',spectatorMode);document.body.classList.add('in-match');startedAt=performance.now();last=startedAt;latestFeedId=0;clearStage();warmSprites();applyState(message);
       ui.start.classList.add('hidden');ui.copyRoom.classList.toggle('hidden',spectatorMode);
       history.replaceState(null,'',location.pathname+'?room='+encodeURIComponent(room));
-      ui.state.textContent=spectatorMode?'SPECTATING':'LIVE FRONTIER';ui.status.textContent=spectatorMode?'Spectating '+room:'Joined '+room;
+      ui.state.textContent=liveLabel();ui.status.textContent=spectatorMode?'Spectating '+room:'Joined '+room;
       ui.copyRoom.querySelector('b').textContent=room;clearInterval(roomTimer);
-      clearInterval(inputTimer);inputTimer=null;updateInputInterval();pingTimer=setInterval(sendPing,2000);syncHud();updateScoreboard();animationFrameId=requestAnimationFrame(loop);canvas.focus();toast(spectatorMode?'Entered spectator channel '+room:'Joined room '+room);
+      clearInterval(inputTimer);inputTimer=null;updateInputInterval();pingTimer=setInterval(sendPing,2000);syncHud();updateScoreboard();animationFrameId=requestAnimationFrame(loop);canvas.focus();toast(spectatorMode?'Entered spectator channel '+room:awaitingRival()?'Send a friend the invite link to start the duel':'Joined room '+room);
     }else if(message.type==='state')applyState(message);
     else if(message.type==='private')applyPrivateState(message);
     else if(message.type==='pong'&&Number.isFinite(message.sent))pingValue=Math.max(0,Math.round(performance.now()-message.sent));
@@ -2043,6 +2057,11 @@
     if(key==='r')send({type:'reload'});
   });
   window.addEventListener('keyup',event=>{const key=event.key.toLowerCase();steer(()=>keys.delete(key));if(key==='tab')document.querySelector('#scoreboard').classList.add('hidden')});
+  // A phone sends no click for a second finger, and the first one is busy walking.
+  // So a second finger presses a HUD button the moment it lands on it.
+  document.addEventListener('pointerdown',event=>{
+    if(event.pointerType==='touch'&&!event.isPrimary)event.target.closest?.('.hud button:not(:disabled)')?.click();
+  });
   // Buttons answer with a click. The first press also wakes the sound up,
   // because a browser stays silent until the player has touched the page.
   document.addEventListener('pointerdown',event=>{if(event.target.closest?.('button,select,summary')){ensureAudio();sfx('ui_click',{own:true})}});
@@ -2052,5 +2071,7 @@
   });
   loadDisplaySettings();connectLobbyChat();loadMapPreviews();refreshRooms();roomTimer=setInterval(()=>{if(!started&&!ui.start.classList.contains('hidden'))refreshRooms()},4500);
   canvas.style.imageRendering='auto';fitCanvas();paintSkin();startIdle();
+  // So that nobody waits for the sound device on the way into a match.
+  window.MorrowAudio?.prepare?.();
   new ResizeObserver(()=>{if(fitCanvas()&&!started)draw(0)}).observe(canvas.parentElement);
 })();
