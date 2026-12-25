@@ -1524,3 +1524,123 @@ def test_arc_shots_publish_a_landing_point_for_the_client_renderer():
     # The landing point must sit ahead of the throw, not behind it.
     assert view["target_x"] > player.x
     assert view["total_life"] > 0
+
+
+def test_wall_lookup_matches_the_visible_footprints():
+    """The per-map lookup table must stay a pure speed-up of the drawn blocks."""
+    for map_id, definition in arena.MAPS.items():
+        rects = [arena._visual_obstacle_rect(item) for item in definition["obstacles"]]
+        for x in range(60, arena.WIDTH - 60, 37):
+            for y in range(60, arena.HEIGHT - 60, 41):
+                touching = any(x + 16 > left and x - 16 < left + width and
+                               y + 16 > top and y - 16 < top + height
+                               for left, top, width, height in rects)
+                assert arena.collides(map_id, x, y, include_water=False) == touching
+
+
+@pytest.mark.parametrize("dashing", [False, True])
+def test_running_or_dashing_into_a_wall_ends_against_it(dashing):
+    """Stopping a whole step short left a gap of up to 33 px after a dash."""
+    wall_x, wall_y, _width, height, *_ = _flat_wall()
+    contact = wall_x + arena.OBSTACLE_COLLISION_INSET - 16
+    for gap in range(14, 78, 5):
+        now = time.monotonic()
+        room = arena.Room(code="WALL-CONTACT", map_id="tidal")
+        player = make_player("pilot", x=contact - gap, y=wall_y + height / 2)
+        room.players[player.id] = player
+        player.last_input = player.moved_at = now
+        player.move_x = 1
+        if dashing:
+            assert arena._use_ability(room, player, "dash", now)
+        for tick in range(1, 5 if dashing else 13):
+            arena._advance_player(room, player, now + tick * .05)
+        assert contact - 1 <= player.x <= contact
+
+
+def test_a_dash_covers_the_same_ground_whenever_it_starts():
+    """Only the time spent dashing counts, however it falls between two ticks."""
+    for phase in (.001, .012, .025, .037, .049):
+        now = time.monotonic()
+        room = arena.Room(code="DASH-LENGTH", map_id="tidal")
+        player = make_player("pilot")
+        room.players[player.id] = player
+        player.last_input = player.moved_at = now
+        player.move_x = 1
+        assert arena._use_ability(room, player, "dash", now)
+        player.move_x = 0
+        for tick in range(6):
+            arena._advance_player(room, player, now + phase + tick * .05)
+        assert player.x - OPEN_X == pytest.approx(arena.DASH_SPEED * .2)
+
+
+def test_a_turn_between_two_ticks_happens_where_the_pilot_made_it():
+    now = time.monotonic()
+    room = arena.Room(code="TURN", map_id="tidal")
+    player = make_player("pilot")
+    room.players[player.id] = player
+    player.last_input = player.moved_at = now
+    player.move_x, player.move_y = 1, 0
+
+    # The new keys arrive 20 ms after one tick and 30 ms before the next.
+    arena._advance_player(room, player, now + .02)
+    player.move_x, player.move_y = 0, 1
+    arena._advance_player(room, player, now + .05)
+
+    speed = 192 * arena.PLAYER_SPEED_SCALE
+    assert player.x - OPEN_X == pytest.approx(speed * .02)
+    assert player.y - OPEN_Y == pytest.approx(speed * .03)
+
+
+def _fire_ticks(room, player, start, ticks=8):
+    """Run the shooting half of the room tick and report which ticks fired."""
+    fired = []
+    for tick in range(1, ticks + 1):
+        before = player.last_shot
+        arena._spawn_projectile(room, player, start + tick * .05)
+        if player.last_shot != before:
+            fired.append(tick)
+    return fired
+
+
+def test_a_click_that_ends_before_the_next_tick_still_fires_once():
+    now = time.monotonic()
+    room = arena.Room(code="CLICK", map_id="tidal")
+    player = make_player("pilot")
+    room.players[player.id] = player
+    player.aim_x = player.x + 200
+    player.trigger_until, player.firing = now + arena.CLICK_BUFFER_SECONDS, False
+
+    assert _fire_ticks(room, player, now) == [1]
+
+
+def test_a_click_just_before_the_weapon_is_ready_is_not_lost():
+    now = time.monotonic()
+    room = arena.Room(code="EARLY-CLICK", map_id="tidal")
+    player = make_player("pilot")
+    room.players[player.id] = player
+    player.aim_x = player.x + 200
+    cooldown = arena.WEAPONS["pulse"]["cooldown"]
+    # Ready again 80 ms from now: inside the buffer, so the click waits for it.
+    player.last_shot = now + .08 - cooldown
+    player.trigger_until = now + arena.CLICK_BUFFER_SECONDS
+    assert _fire_ticks(room, player, now) == [2]
+
+    # A click long before that is dropped, so nothing fires out of the blue.
+    player.last_shot = now + .30 - cooldown
+    player.trigger_until = now + arena.CLICK_BUFFER_SECONDS
+    assert _fire_ticks(room, player, now) == []
+
+
+def test_the_socket_remembers_a_click_between_two_ticks():
+    with TestClient(public_app) as client, client.websocket_connect("/arena/ws") as socket:
+        socket.send_json({"type": "join", "name": "Clicker", "map": "tidal", "mode": "normal"})
+        welcome = socket.receive_json()
+        assert welcome["type"] == "welcome"
+        aim = {"aim_x": 1500, "aim_y": 1000, "x": 0, "y": 0}
+        socket.send_json({"type": "input", "fire": True, **aim})
+        socket.send_json({"type": "input", "fire": False, **aim})
+        for _ in range(30):
+            state = socket.receive_json()
+            if any(shot["owner"] == welcome["id"] for shot in state.get("projectiles", ())):
+                return
+        raise AssertionError("the click never became a shot")

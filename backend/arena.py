@@ -68,6 +68,10 @@ ABILITY_ENERGY_COSTS = {"shield": 33.0, "repair": 20.0}
 # User-requested pacing adjustment: keep the reference weapon table intact,
 # then apply transparent runtime scales to simulation velocities.
 PLAYER_SPEED_SCALE = .84
+DASH_SPEED = 660
+# A click is remembered this long. It then fires even if it was over before the
+# next tick, or came a moment before the weapon was ready again.
+CLICK_BUFFER_SECONDS = .12
 PROJECTILE_SPEED_SCALE = .85
 MISSILE_SPEED_SCALE = .82
 HOMING_TURN_SCALE = .70
@@ -1056,12 +1060,14 @@ class Player:
     firing: bool = False
     aiming: bool = False
     alternate_fire: bool = False
+    trigger_until: float = 0
     last_input: float = field(default_factory=time.monotonic)
     last_shot: float = -999
     aim_started: float = 0
     dash_x: float = 0
     dash_y: float = 0
     dash_until: float = 0
+    moved_at: float = field(default_factory=time.monotonic)
     knockback_x: float = 0
     knockback_y: float = 0
     knockback_until: float = 0
@@ -1230,6 +1236,20 @@ def _inside_region(x: float, y: float, region, radius: float = 0):
         y + radius > ry and y - radius < ry + height
 
 
+_solid_cache: dict[str, tuple] = {}
+
+
+def _solid_rects(map_id: str):
+    """Solid footprints as (left, top, right, bottom), worked out once per map."""
+    obstacles = MAPS[map_id]["obstacles"]
+    cached = _solid_cache.get(map_id)
+    if cached is None or cached[0] is not obstacles or cached[1] != len(obstacles):
+        rects = tuple((x, y, x + width, y + height) for x, y, width, height in
+                      map(_visual_obstacle_rect, obstacles))
+        cached = _solid_cache[map_id] = (obstacles, len(obstacles), rects)
+    return cached[2]
+
+
 def in_water(map_id: str, x: float, y: float, radius: float = 0):
     """Return true when a player footprint is in river water rather than on a bridge."""
     water_regions = MAPS[map_id].get("water", ())
@@ -1248,11 +1268,10 @@ def collides(map_id: str, x: float, y: float, radius: float = 16, *, include_wat
         return True
     if include_water and in_water(map_id, x, y, radius):
         return True
-    if any(x + radius > ox and x - radius < ox + width and
-           y + radius > oy and y - radius < oy + height
-           for ox, oy, width, height in
-           (_visual_obstacle_rect(obstacle) for obstacle in MAPS[map_id]["obstacles"])):
-        return True
+    west, north, east, south = x - radius, y - radius, x + radius, y + radius
+    for left, top, right, bottom in _solid_rects(map_id):
+        if east > left and west < right and south > top and north < bottom:
+            return True
     return any(math.hypot(x - prop["x"], y - prop["y"]) < radius + prop["size"] * .34
                for prop in MAPS[map_id].get("props", ())
                if prop["kind"] in BLOCKING_PROP_KINDS)
@@ -1328,12 +1347,11 @@ def _maybe_teleport_projectile(room: Room, projectile: dict, old_x: float, old_y
 
 def has_line_of_sight(map_id: str, x1: float, y1: float, x2: float, y2: float):
     dx, dy = x2 - x1, y2 - y1
-    for obstacle in MAPS[map_id]["obstacles"]:
-        ox, oy, width, height = _visual_obstacle_rect(obstacle)
+    for left, top, right, bottom in _solid_rects(map_id):
         low, high = 0.0, 1.0
         for origin, delta, minimum, maximum in (
-                (x1, dx, ox - 2, ox + width + 2),
-                (y1, dy, oy - 2, oy + height + 2)):
+                (x1, dx, left - 2, right + 2),
+                (y1, dy, top - 2, bottom + 2)):
             if abs(delta) < 1e-9:
                 if origin < minimum or origin > maximum:
                     break
@@ -1835,6 +1853,34 @@ def _fall_into_water(room: Room, player: Player, now: float):
     add_feed(room, player.name + " fell into the river")
 
 
+def _walk(room: Room, player: Player, dx: float, dy: float):
+    """Move one axis at a time, right up to whatever blocks the way.
+
+    A blocked step is halved until it fits. Dropping it whole would stop a
+    pilot up to 33 px short of the wall they dash into. The browser walks its
+    own pilot by the same rule (``slide`` in public/arena/game.js).
+    """
+    for step_x, step_y in ((dx, 0.0), (0.0, dy)):
+        if not (step_x or step_y):
+            continue
+        if not collides(room.map_id, player.x + step_x, player.y + step_y):
+            player.x += step_x
+            player.y += step_y
+            continue
+        while abs(step_x) + abs(step_y) > .5:
+            step_x, step_y = step_x / 2, step_y / 2
+            if not collides(room.map_id, player.x + step_x, player.y + step_y):
+                player.x += step_x
+                player.y += step_y
+
+
+def _advance_player(room: Room, player: Player, now: float):
+    """Walk a pilot up to this instant with the input they have held so far."""
+    dt = max(0.0, min(.09, now - player.moved_at))
+    player.moved_at = now
+    _move_player(room, player, dt, now)
+
+
 def _move_player(room: Room, player: Player, dt: float, now: float):
     if not player.is_bot and now - player.last_input > 1.3:
         player.move_x = player.move_y = 0
@@ -1871,19 +1917,15 @@ def _move_player(room: Room, player: Player, dt: float, now: float):
         PLAYER_SPEED_SCALE
     if player.is_zombie and room.mode == "zombie_coop":
         speed *= 1.1
-    if player.dash_until > now:
-        mx, my = player.dash_x, player.dash_y
-        speed = 660
-    elif mx or my:
-        length = math.hypot(mx, my) or 1
-        mx, my = mx / length, my / length
-    dx, dy = mx * speed * dt, my * speed * dt
-    if not collides(room.map_id, player.x + dx, player.y):
-        player.x += dx
-    if not collides(room.map_id, player.x, player.y + dy):
-        player.y += dy
+    dash_time = max(0.0, min(dt, player.dash_until - (now - dt)))
+    if dash_time:
+        _walk(room, player, player.dash_x * DASH_SPEED * dash_time,
+              player.dash_y * DASH_SPEED * dash_time)
+    if (mx or my) and dash_time < dt:
+        stride = speed * (dt - dash_time) / math.hypot(mx, my)
+        _walk(room, player, mx * stride, my * stride)
     _maybe_teleport_player(room, player, now)
-    if player.aiming and not (mx or my):
+    if player.aiming and not (mx or my) and player.dash_until <= now:
         if not player.aim_started:
             player.aim_started = now
     else:
@@ -1956,7 +1998,7 @@ def _spawn_projectile(room: Room, player: Player, now: float):
     rapid = player.upgrades.get("rapid", 0)
     cooldown = weapon["cooldown"] * (1 - rapid * .06)
     reload_time = weapon["reload"] * (1 - rapid * .08)
-    if not player.firing or now - player.last_shot < cooldown:
+    if not (player.firing or player.trigger_until > now) or now - player.last_shot < cooldown:
         return
     if ammo["mag"] == 0:
         if ammo["reserve"] < 0:
@@ -1972,6 +2014,7 @@ def _spawn_projectile(room: Room, player: Player, now: float):
                                   now - player.aim_started < weapon["charge"]):
         return
     player.last_shot = now
+    player.trigger_until = 0
     if in_cover(room.map_id, player.x, player.y):
         player.cover_exposed_until = max(player.cover_exposed_until,
                                          now + COVER_EXPOSURE_SECONDS)
@@ -2717,7 +2760,7 @@ async def run_room(room: Room):
             if player.is_bot:
                 _choose_bot_input(room, player, now)
             if not room.winner:
-                _move_player(room, player, dt, now)
+                _advance_player(room, player, now)
                 _spawn_projectile(room, player, now)
         if not room.winner:
             _collect_pickups(room, now)
@@ -3182,11 +3225,18 @@ async def arena_socket(socket: WebSocket):
                 mx, my = message.get("x", 0), message.get("y", 0)
                 ax, ay = message.get("aim_x", player.aim_x), message.get("aim_y", player.aim_y)
                 if all(_finite(v) for v in (mx, my, ax, ay)):
-                    player.move_x = max(-1, min(1, float(mx)))
-                    player.move_y = max(-1, min(1, float(my)))
+                    mx, my = max(-1, min(1, float(mx))), max(-1, min(1, float(my)))
+                    # Finish the old direction first, so a turn or a stop happens
+                    # where the pilot made it and not at the next tick.
+                    if (mx, my) != (player.move_x, player.move_y) and not room.winner:
+                        _advance_player(room, player, now)
+                    player.move_x, player.move_y = mx, my
                     player.aim_x = max(0, min(WIDTH, float(ax)))
                     player.aim_y = max(0, min(HEIGHT, float(ay)))
-                player.firing = bool(message.get("fire"))
+                pressed = bool(message.get("fire"))
+                if pressed and not player.firing:
+                    player.trigger_until = now + CLICK_BUFFER_SECONDS
+                player.firing = pressed
                 player.aiming = bool(message.get("aiming"))
                 player.alternate_fire = bool(message.get("alt_fire"))
                 if not player.aiming:
@@ -3200,6 +3250,8 @@ async def arena_socket(socket: WebSocket):
             elif kind == "ability":
                 ability = message.get("ability")
                 if ability in {"dash", "shield", "repair"}:
+                    if ability == "dash" and not room.winner:
+                        _advance_player(room, player, now)
                     _use_ability(room, player, ability, now)
             elif kind == "upgrade" and message.get("upgrade") in UPGRADES:
                 upgrade = message["upgrade"]
