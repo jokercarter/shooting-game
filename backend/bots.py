@@ -477,16 +477,17 @@ class Pack:
         count, share = len(ways), len(ways) / len(members)
         gaps = [(ways[index] - ways[index - 1]) % math.tau for index in range(count)]
         widest = max(range(count), key=gaps.__getitem__)
-        start = 0.0
-        if gaps[widest] > 1:
+        arc, start = gaps[widest] > 1, 0.0
+        if arc:
             # A wall, the river or the edge of the map closes one side. The places
             # form an arc and nobody is sent from one end of it to the other.
             ways = ways[widest:] + ways[:widest]
             start = ways[0] - gaps[widest] / 2
         order = sorted(((math.atan2(bot.y - self.y, bot.x - self.x) - start) % math.tau,
                         bot.id, bot.brain) for bot in members)
-        shift = share / 2
-        if not start:
+        if arc:
+            shift = share / 2
+        else:
             sin = cos = 0.0
             for index, (bearing, _, _) in enumerate(order):
                 turn = (bisect_left(ways, bearing) - index * share) * math.tau / count
@@ -533,7 +534,6 @@ class Director:
     def __init__(self, room):
         self.round = room.round_number
         self.nav = nav_for(room.map_id)
-        self.rng = random.Random(random.random())
         self.now = -1.0
         self.budget = 0
         self.surveyed = False

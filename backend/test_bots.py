@@ -698,6 +698,28 @@ def test_infected_surround_their_prey_and_take_turns(stage):
     assert len(set(shots.values())) >= 3            # and not always the same one
 
 
+@pytest.mark.parametrize("map_id", MAPS)
+def test_nobody_is_sent_across_a_ring_that_is_already_closed(map_id):
+    """Also next to walls and the edge of the map, where the ring is only an arc."""
+    nav = bots.nav_for(map_id)
+    for x, y in itertools.product(range(50, arena.WIDTH, 50), range(50, arena.HEIGHT, 50)):
+        if not nav.fits(x, y):
+            continue
+        pack = bots.Pack()
+        pack.x, pack.y = x, y
+        crew = [SimpleNamespace(id=index, x=x + math.cos(index), y=y + math.sin(index),
+                                brain=SimpleNamespace(slot=0.0)) for index in range(6)]
+        pack.form(crew, nav, 0)
+        before = [bot.brain.slot for bot in crew]
+        assert len(set(before)) == len(crew), (x, y)
+        for bot in crew:                            # everybody walks to its place
+            bot.x = x + math.cos(bot.brain.slot) * bots.RING
+            bot.y = y + math.sin(bot.brain.slot) * bots.RING
+        pack.form(crew, nav, 0)
+        for bot, slot in zip(crew, before):
+            assert abs(math.remainder(bot.brain.slot - slot, math.tau)) < 1.1, (x, y)
+
+
 @pytest.mark.parametrize("mode", ["zombie_dm", "zombie_coop"])
 def test_infected_bots_stay_infected_after_a_new_round(stage, mode):
     show = stage(mode=mode, supplies=True)
