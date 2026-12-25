@@ -582,14 +582,30 @@ def test_bot_collects_weapons_and_uses_them(stage, map_id):
 
 
 @pytest.mark.parametrize("map_id", MAPS)
+def test_a_route_goes_through_a_portal_once_at_most(map_id):
+    """In and straight out again looks short on paper, but the portal has to recharge."""
+    nav = bots.nav_for(map_id)
+    jumps = 0
+    for goal in nav.floor:
+        cost, hop = nav.route(goal)
+        walk = nav.route(goal, gates=False)[0]
+        for node in nav.floor:
+            assert cost[node] <= walk[node]
+            if hop[node] in nav.twin:
+                jumps += 1
+                step = dict(nav.links[node])[hop[node]]
+                assert cost[node] == step + bots.GATE_COST + walk[nav.twin[hop[node]]]
+    assert jumps                                            # they are still worth using
+
+
+@pytest.mark.parametrize("map_id", MAPS)
 def test_every_supply_point_can_be_fetched(stage, map_id):
-    """Except for one on ember that lies on a portal: that throws everybody out first."""
     show = stage(map_id=map_id, supplies=True)
     show.audience()
     nav = show.nav
     for item in (*show.room.pickups, *show.room.resources):
         place = item["x"], item["y"]
-        if not bots.usable(item.get("weapon", "pulse")) or nav.anchor(*place) in nav.twin:
+        if not bots.usable(item.get("weapon", "pulse")):
             continue
         start = max((spot for spot in map(nav.spot.__getitem__, nav.floor)
                      if math.dist(spot, place) < 420), key=lambda spot: nav.distance(*spot, *place))
@@ -602,7 +618,7 @@ def test_every_supply_point_can_be_fetched(stage, map_id):
 
 
 # --- capture the flag ------------------------------------------------------------
-@pytest.mark.parametrize("map_id", ["tidal", "glass"])
+@pytest.mark.parametrize("map_id", MAPS)
 def test_bot_captures_the_flag(stage, map_id):
     show = stage(mode="ctf", map_id=map_id)
     show.audience()
@@ -650,7 +666,6 @@ def test_bots_defend_their_flag(stage):
 
 @pytest.mark.parametrize("map_id", MAPS)
 def test_bots_keep_playing_capture_the_flag_on_every_map(stage, map_id):
-    """Also where a flag happens to be out of reach (ember, at the time of writing)."""
     show = stage(mode="ctf", map_id=map_id, supplies=True, seed=7)
     show.audience()
     crew = show.crew()

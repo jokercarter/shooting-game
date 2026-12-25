@@ -850,6 +850,19 @@ def test_support_resources_have_clear_spawn_points_and_are_published(map_id):
     assert {item["kind"] for item in view["resources"]} == {"health", "armor"}
 
 
+@pytest.mark.parametrize("map_id", arena.MAPS)
+def test_flags_and_supplies_stand_where_a_pilot_can_use_them(map_id):
+    room = arena.Room(code="STANDS", map_id=map_id, mode="ctf")
+    arena._make_flags(room)
+    for flag in room.flags.values():
+        assert not arena.collides(map_id, flag["home_x"], flag["home_y"])
+    map_def = arena.MAPS[map_id]
+    for x, y, _ in (*map_def["pickup_points"], *map_def["support_points"]):
+        # A portal would throw everybody who comes for it across the map.
+        assert all(math.hypot(x - gate["x"], y - gate["y"]) >= 100
+                   for gate in map_def["portals"])
+
+
 def test_health_and_armor_resources_restore_the_matching_stat_and_respawn():
     now = time.monotonic()
     room = arena.Room(code="SUPPORT-COLLECT", map_id="tidal")
@@ -1571,6 +1584,21 @@ def test_a_dash_covers_the_same_ground_whenever_it_starts():
         for tick in range(6):
             arena._advance_player(room, player, now + phase + tick * .05)
         assert player.x - OPEN_X == pytest.approx(arena.DASH_SPEED * .2)
+
+
+def test_a_dash_decided_inside_the_tick_is_not_longer():
+    """Bots choose just before their step is settled, people between two ticks."""
+    now = time.monotonic()
+    room = arena.Room(code="DASH-TICK", map_id="tidal")
+    player = make_player("bot")
+    room.players[player.id] = player
+    player.last_input = player.moved_at = now
+    player.move_x = 1
+    assert arena._use_ability(room, player, "dash", now + .05)
+    player.move_x = 0
+    for tick in range(1, 8):
+        arena._advance_player(room, player, now + tick * .05)
+    assert player.x - OPEN_X == pytest.approx(arena.DASH_SPEED * arena.DASH_SECONDS)
 
 
 def test_a_turn_between_two_ticks_happens_where_the_pilot_made_it():

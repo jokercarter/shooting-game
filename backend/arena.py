@@ -69,6 +69,7 @@ ABILITY_ENERGY_COSTS = {"shield": 33.0, "repair": 20.0}
 # then apply transparent runtime scales to simulation velocities.
 PLAYER_SPEED_SCALE = .84
 DASH_SPEED = 660
+DASH_SECONDS = .20
 # A click is remembered this long. It then fires even if it was over before the
 # next tick, or came a moment before the weapon was ready again.
 CLICK_BUFFER_SECONDS = .12
@@ -383,11 +384,11 @@ TILE_PLANS = {
         "cover":   [(2, 6, 2, 2), (7, 5, 2, 1), (12, 6, 2, 2), (20, 5, 3, 1),
                     (25, 7, 2, 2), (3, 11, 2, 1), (9, 16, 2, 2),
                     (16, 16, 2, 1), (22, 16, 2, 2)],
-        "trees":   [(2, 10), (27, 4), (8, 3), (21, 10), (28, 3), (1, 6), (28, 15), (12, 18), (28, 3), (1, 6), (28, 15), (12, 18)],
+        "trees":   [(1, 11), (27, 4), (8, 3), (21, 10), (28, 3), (1, 6), (28, 15), (12, 18), (28, 3), (1, 6), (28, 15), (12, 18)],
         "crates":  [(12, 9), (23, 8), (16, 2), (27, 5), (4, 12), (10, 8), (23, 11), (16, 2), (27, 5), (4, 12), (10, 8), (23, 11)],
         "barrels": [(6, 8), (18, 11), (11, 1), (3, 5), (24, 7), (8, 12), (12, 16), (11, 1), (3, 5), (24, 7), (8, 12), (12, 16)],
         "pillars": [(15, 5), (10, 12), (17, 4), (9, 6), (20, 12), (7, 16), (28, 9), (17, 4), (9, 6), (20, 12), (7, 16), (28, 9)],
-        "rubble":  [(13, 9), (25, 12), (24, 3), (14, 7), (2, 9), (22, 17), (24, 3), (14, 7), (2, 9), (22, 17)],
+        "rubble":  [(13, 9), (25, 12), (24, 3), (14, 7), (1, 7), (22, 17), (24, 3), (14, 7), (1, 7), (22, 17)],
     },
 }
 
@@ -491,7 +492,8 @@ def _apply_tile_plans():
             [*_snap_point(x, y, walkable, used_tiles), resource]
             for x, y, resource in map_def.get("support_points", ())
         ]
-        portal_tiles = set()
+        # Never on a supply: whoever went for it would be thrown across the map.
+        portal_tiles = set(used_tiles)
         for portal in map_def.get("portals", ()):
             portal["x"], portal["y"] = _snap_point(
                 portal["x"], portal["y"], walkable, portal_tiles)
@@ -1896,7 +1898,10 @@ def _move_player(room: Room, player: Player, dt: float, now: float):
         PLAYER_SPEED_SCALE
     if player.is_zombie and room.mode == "zombie_coop":
         speed *= 1.1
-    dash_time = max(0.0, min(dt, player.dash_until - (now - dt)))
+    # Only the part of this step the dash really covers. A bot starts its dash
+    # inside the tick, so the time before that is still an ordinary walk.
+    dash_time = max(0.0, min(now, player.dash_until) -
+                    max(now - dt, player.dash_until - DASH_SECONDS))
     if dash_time:
         _walk(room, player, player.dash_x * DASH_SPEED * dash_time,
               player.dash_y * DASH_SPEED * dash_time)
@@ -2589,7 +2594,7 @@ def _use_ability(room: Room, player: Player, ability: str, now: float):
             dx, dy = player.aim_x - player.x, player.aim_y - player.y
             length = math.hypot(dx, dy) or 1
         player.dash_x, player.dash_y = dx / length, dy / length
-        player.dash_until = now + .20
+        player.dash_until = now + DASH_SECONDS
         player.jump_until = now + .45
         # ``swift`` cuts the dash cooldown down, one fifth of a second per tier.
         player.next_dash = now + max(.36, 1.8 - player.upgrades.get("swift", 0) * .18)

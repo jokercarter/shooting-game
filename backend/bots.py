@@ -206,6 +206,8 @@ class NavMap:
         # For points inside a solid tile: the walkable tiles closest to it.
         self._beside = [() if self.open[node] else sorted(self.floor, key=lambda other: math.dist(
             self.spot[node], self.spot[other]))[:8] for node in range(NODES)]
+        # Plain walking costs between every portal and every tile.
+        self._walks = {gate: self._search(gate, False)[0] for gate in self.twin}
         self._routes = {(node, True): self._search(node, True)
                         for node in range(NODES) if self.open[node]}
         self._spans = bytearray(NODES * NODES)
@@ -274,25 +276,35 @@ class NavMap:
         cost[goal] = total = 0
         ring[0].append(goal)
         waiting = 1
-        while waiting:
+
+        def spread(source, paid):
+            """Offer the neighbours of a tile the way through it."""
+            fresh = 0
+            for other, step in links[source]:
+                reach = paid + step
+                if reach < cost[other]:
+                    cost[other], hop[other] = reach, source
+                    ring[reach & 15].append(other)
+                    fresh += 1
+            return fresh
+
+        # Where portals drop somebody off, and the walk that is left from there.
+        # Only the walk: portals need a while to recharge, so a route that enters
+        # one and comes straight back through it exists on paper only.
+        drops = sorted((self._walks[gate][goal], gate) for gate in twin
+                       if gates and gate != goal and self._walks[gate][goal] < FAR)
+        while waiting or drops:
+            if not waiting:
+                total = max(total, drops[0][0])
+            while drops and drops[0][0] <= total:
+                waiting += spread(twin[drops.pop(0)[1]], total + GATE_COST)
             bucket, ring[total & 15] = ring[total & 15], []
             waiting -= len(bucket)
             for node in bucket:
-                if cost[node] != total:
-                    continue                # a shorter way turned up meanwhile
-                source, paid = node, total
-                if node in twin and node != goal:
-                    # This is where a portal drops somebody off. Walking across it
-                    # is impossible; stepping into its twin is what leads here.
-                    if not gates:
-                        continue
-                    source, paid = twin[node], total + GATE_COST
-                for other, step in links[source]:
-                    reach = paid + step
-                    if reach < cost[other]:
-                        cost[other], hop[other] = reach, source
-                        ring[reach & 15].append(other)
-                        waiting += 1
+                # Skip tiles that got a shorter way meanwhile. Nobody walks across
+                # a portal either: stepping on it is a jump.
+                if cost[node] == total and (node == goal or node not in twin):
+                    waiting += spread(node, total)
             total += 1
         return array("H", cost), array("h", hop)
 
@@ -370,7 +382,7 @@ class NavMap:
             return None
         doorstep = here in self.twin
         if doorstep and gates and \
-                cost[self.twin[here]] + GATE_COST <= cost[here] + 2 * STRAIGHT:
+                self._walks[self.twin[here]][goal] + GATE_COST <= cost[here] + 2 * STRAIGHT:
             return self.spot[here]          # next to a portal that is worth taking
         ahead, node = [], here
         for _ in range(6):
@@ -437,6 +449,12 @@ def nav_for(map_id):
     if nav is None:
         nav = _NAV[map_id] = NavMap(map_id)
     return nav
+
+
+def prepare():
+    """Work out the routes of every map ahead of time, so that no room waits for them."""
+    for map_id in arena.MAPS:
+        nav_for(map_id)
 
 
 # --- shared state of a room ----------------------------------------------------

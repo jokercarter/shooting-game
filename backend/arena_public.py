@@ -2,12 +2,14 @@
 from contextlib import asynccontextmanager
 import logging
 import os
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import bots
 from .arena import router as arena_router
 from .arena_timing import (current_timer_resolution_ms,
                            disable_high_resolution_timer,
@@ -22,6 +24,8 @@ async def lifespan(_app):
         logging.getLogger(__name__).warning(
             'arena_timer_resolution enabled=%s current_ms=%s',
             timer_enabled, current_timer_resolution_ms())
+    # The first room on a map would otherwise stall every other room for a moment.
+    threading.Thread(target=bots.prepare, name='bot-routes', daemon=True).start()
     try:
         yield
     finally:
