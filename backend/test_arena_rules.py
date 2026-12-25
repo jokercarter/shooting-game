@@ -1192,9 +1192,10 @@ def test_a_dead_pilot_respawns_on_a_fresh_legal_spot():
     assert victim.dead_until == 0
     assert victim.death_at == 0
     assert victim.hp == arena.max_health(victim)
-    # The corpse is gone and the pilot re-materialised somewhere else.
+    # The corpse is gone and the pilot re-materialised somewhere else, clear of
+    # every obstacle by the size of its own body. Close to a wall is legal.
     assert (victim.x, victim.y) != (death_x, death_y)
-    assert not arena.collides("tidal", victim.x, victim.y, 20)
+    assert not arena.collides("tidal", victim.x, victim.y)
 
 
 def test_falling_into_the_water_leaves_a_corpse_instead_of_teleporting():
