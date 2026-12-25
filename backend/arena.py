@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from . import store
+from . import bots, store
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 PROFILE_ROOM_TICKS = os.environ.get("ARENA_PROFILE_TICKS") == "1"
@@ -65,9 +65,16 @@ START_ENERGY = 10.0
 ENERGY_REGEN_RATE_PER_TICK = 0.05
 ENERGY_REGEN_RATE_PER_SECOND = ENERGY_REGEN_RATE_PER_TICK / TICK_RATE
 ABILITY_ENERGY_COSTS = {"shield": 33.0, "repair": 20.0}
+# Seconds before the same ability works again. The dash has its own upgradable one.
+ABILITY_COOLDOWNS = {"shield": 8.0, "repair": 12.0}
 # User-requested pacing adjustment: keep the reference weapon table intact,
 # then apply transparent runtime scales to simulation velocities.
 PLAYER_SPEED_SCALE = .84
+DASH_SPEED = 660
+DASH_SECONDS = .20
+# A click is remembered this long. It then fires even if it was over before the
+# next tick, or came a moment before the weapon was ready again.
+CLICK_BUFFER_SECONDS = .12
 PROJECTILE_SPEED_SCALE = .85
 MISSILE_SPEED_SCALE = .82
 HOMING_TURN_SCALE = .70
@@ -379,11 +386,11 @@ TILE_PLANS = {
         "cover":   [(2, 6, 2, 2), (7, 5, 2, 1), (12, 6, 2, 2), (20, 5, 3, 1),
                     (25, 7, 2, 2), (3, 11, 2, 1), (9, 16, 2, 2),
                     (16, 16, 2, 1), (22, 16, 2, 2)],
-        "trees":   [(2, 10), (27, 4), (8, 3), (21, 10), (28, 3), (1, 6), (28, 15), (12, 18), (28, 3), (1, 6), (28, 15), (12, 18)],
+        "trees":   [(1, 11), (27, 4), (8, 3), (21, 10), (28, 3), (1, 6), (28, 15), (12, 18), (28, 3), (1, 6), (28, 15), (12, 18)],
         "crates":  [(12, 9), (23, 8), (16, 2), (27, 5), (4, 12), (10, 8), (23, 11), (16, 2), (27, 5), (4, 12), (10, 8), (23, 11)],
         "barrels": [(6, 8), (18, 11), (11, 1), (3, 5), (24, 7), (8, 12), (12, 16), (11, 1), (3, 5), (24, 7), (8, 12), (12, 16)],
         "pillars": [(15, 5), (10, 12), (17, 4), (9, 6), (20, 12), (7, 16), (28, 9), (17, 4), (9, 6), (20, 12), (7, 16), (28, 9)],
-        "rubble":  [(13, 9), (25, 12), (24, 3), (14, 7), (2, 9), (22, 17), (24, 3), (14, 7), (2, 9), (22, 17)],
+        "rubble":  [(13, 9), (25, 12), (24, 3), (14, 7), (1, 7), (22, 17), (24, 3), (14, 7), (1, 7), (22, 17)],
     },
 }
 
@@ -487,7 +494,8 @@ def _apply_tile_plans():
             [*_snap_point(x, y, walkable, used_tiles), resource]
             for x, y, resource in map_def.get("support_points", ())
         ]
-        portal_tiles = set()
+        # Never on a supply: whoever went for it would be thrown across the map.
+        portal_tiles = set(used_tiles)
         for portal in map_def.get("portals", ()):
             portal["x"], portal["y"] = _snap_point(
                 portal["x"], portal["y"], walkable, portal_tiles)
@@ -937,8 +945,8 @@ WEAPONS = {
             "reload": 65 / 20, "movement_modifier": .975},
 }
 RESOURCE_ITEMS = {
-    "health": {"name": "Field Medkit", "label": "血包", "amount": 35, "color": "#e66f70"},
-    "armor": {"name": "Bark Armor", "label": "护甲", "amount": 40, "color": "#73b9cf"},
+    "health": {"name": "Field Medkit", "label": "Health Pack", "amount": 35, "color": "#e66f70"},
+    "armor": {"name": "Bark Armor", "label": "Armor", "amount": 40, "color": "#73b9cf"},
 }
 MODES = {
     "normal": {"name": "Normal Deathmatch", "teams": False, "flags": False, "zombies": False},
@@ -1015,7 +1023,7 @@ def _grant_xp(room: "Room", player: "Player", amount, now: float):
         player.stat_points += gained * STAT_POINTS_PER_LEVEL
         player.hp = max_health(player)
         store.save_progress(player.profile_id, new_level, int(player.xp))
-        add_feed(room, f"{player.name} 升到 {new_level} 级")
+        add_feed(room, f"{player.name} reached level {new_level}")
 @dataclass
 class Player:
     id: str
@@ -1056,12 +1064,14 @@ class Player:
     firing: bool = False
     aiming: bool = False
     alternate_fire: bool = False
+    trigger_until: float = 0
     last_input: float = field(default_factory=time.monotonic)
     last_shot: float = -999
     aim_started: float = 0
     dash_x: float = 0
     dash_y: float = 0
     dash_until: float = 0
+    moved_at: float = field(default_factory=time.monotonic)
     knockback_x: float = 0
     knockback_y: float = 0
     knockback_until: float = 0
@@ -1071,7 +1081,8 @@ class Player:
     shield_until: float = 0
     next_shield: float = 0
     next_repair: float = 0
-    bot_next_think: float = 0
+    # What a bot knows and plans (``bots.Brain``); always None for people.
+    brain: object = field(default=None, repr=False, compare=False)
     cover_exposed_until: float = 0
     dead_until: float = 0
     # Where and how the pilot fell. The body stays on that spot for the whole
@@ -1087,18 +1098,18 @@ class Player:
     portal_cooldown_until: float = 0
 
     def __post_init__(self):
-        if self.is_bot:
-            self.owned_weapons = set(WEAPONS)
+        if self.is_bot and self.is_zombie:
+            # Infected bots never pick anything up: the mite launcher is their claw.
+            self.weapon = "bug"
+            self.owned_weapons = {"bug"}
         for key, weapon in WEAPONS.items():
             if weapon["clip"] < 0:
                 self.ammo[key] = {"mag": -1, "reserve": -1, "reload_until": 0}
             else:
-                # Reference behavior starts with only the basic laser. Other
-                # weapons become available after their map pickup; ammo is not
-                # capped by an artificial loadout size.
-                if self.is_bot:
-                    self.ammo[key] = {"mag": weapon["clip"], "reserve": -1, "reload_until": 0}
-                elif key in self.owned_weapons:
+                # Reference behavior starts with only the basic laser, for bots
+                # as well. Other weapons become available after their map
+                # pickup; ammo is not capped by an artificial loadout size.
+                if key in self.owned_weapons:
                     self.ammo[key] = {"mag": weapon["clip"], "reserve": -1, "reload_until": 0}
                 else:
                     self.ammo[key] = {"mag": 0, "reserve": 0, "reload_until": 0}
@@ -1113,6 +1124,9 @@ class Room:
     sockets: dict = field(default_factory=dict)
     spectator_sockets: dict = field(default_factory=dict)
     projectiles: list = field(default_factory=list)
+    # Shots that were over before any state could show them, and the last id one has.
+    unseen_shots: list = field(default_factory=list)
+    shown_id: int = 0
     pickups: list = field(default_factory=list)
     resources: list = field(default_factory=list)
     flags: dict = field(default_factory=dict)
@@ -1130,6 +1144,8 @@ class Room:
     tick_profile_samples: list = field(default_factory=list, repr=False)
     round_number: int = 1
     match_recorded: bool = False
+    # Shared state of this room's bots (``bots.Director``), rebuilt every round.
+    bot_director: object = field(default=None, repr=False, compare=False)
 
 
 rooms: dict[str, Room] = {}
@@ -1230,6 +1246,20 @@ def _inside_region(x: float, y: float, region, radius: float = 0):
         y + radius > ry and y - radius < ry + height
 
 
+_solid_cache: dict[str, tuple] = {}
+
+
+def _solid_rects(map_id: str):
+    """Solid footprints as (left, top, right, bottom), worked out once per map."""
+    obstacles = MAPS[map_id]["obstacles"]
+    cached = _solid_cache.get(map_id)
+    if cached is None or cached[0] is not obstacles or cached[1] != len(obstacles):
+        rects = tuple((x, y, x + width, y + height) for x, y, width, height in
+                      map(_visual_obstacle_rect, obstacles))
+        cached = _solid_cache[map_id] = (obstacles, len(obstacles), rects)
+    return cached[2]
+
+
 def in_water(map_id: str, x: float, y: float, radius: float = 0):
     """Return true when a player footprint is in river water rather than on a bridge."""
     water_regions = MAPS[map_id].get("water", ())
@@ -1248,11 +1278,10 @@ def collides(map_id: str, x: float, y: float, radius: float = 16, *, include_wat
         return True
     if include_water and in_water(map_id, x, y, radius):
         return True
-    if any(x + radius > ox and x - radius < ox + width and
-           y + radius > oy and y - radius < oy + height
-           for ox, oy, width, height in
-           (_visual_obstacle_rect(obstacle) for obstacle in MAPS[map_id]["obstacles"])):
-        return True
+    west, north, east, south = x - radius, y - radius, x + radius, y + radius
+    for left, top, right, bottom in _solid_rects(map_id):
+        if east > left and west < right and south > top and north < bottom:
+            return True
     return any(math.hypot(x - prop["x"], y - prop["y"]) < radius + prop["size"] * .34
                for prop in MAPS[map_id].get("props", ())
                if prop["kind"] in BLOCKING_PROP_KINDS)
@@ -1328,12 +1357,11 @@ def _maybe_teleport_projectile(room: Room, projectile: dict, old_x: float, old_y
 
 def has_line_of_sight(map_id: str, x1: float, y1: float, x2: float, y2: float):
     dx, dy = x2 - x1, y2 - y1
-    for obstacle in MAPS[map_id]["obstacles"]:
-        ox, oy, width, height = _visual_obstacle_rect(obstacle)
+    for left, top, right, bottom in _solid_rects(map_id):
         low, high = 0.0, 1.0
         for origin, delta, minimum, maximum in (
-                (x1, dx, ox - 2, ox + width + 2),
-                (y1, dy, oy - 2, oy + height + 2)):
+                (x1, dx, left - 2, right + 2),
+                (y1, dy, top - 2, bottom + 2)):
             if abs(delta) < 1e-9:
                 if origin < minimum or origin > maximum:
                     break
@@ -1432,10 +1460,10 @@ def _populate_bots(room: Room):
         bot = Player(
             id=f"bot-{secrets.token_hex(3)}", name=("MITE-" + str(index + 1).zfill(2)),
             x=x, y=y, hue="#f3bb61" if zombie else PLAYER_COLORS[index % len(PLAYER_COLORS)],
-            hp=140 if zombie else 100, weapon="bug" if zombie else "seeker",
-            is_bot=True, team=team, is_zombie=zombie,
+            hp=140 if zombie else 100, is_bot=True, team=team, is_zombie=zombie,
         )
         room.players[bot.id] = bot
+    bots.recruit(room)
 
 
 def _can_damage(room: Room, source: Player, target: Player):
@@ -1448,6 +1476,20 @@ def _can_damage(room: Room, source: Player, target: Player):
     if MODES[room.mode]["teams"] and not source.is_zombie and not target.is_zombie:
         return source.team != target.team
     return True
+
+
+def _ability_waits(player: Player, now: float):
+    """Seconds until shield and repair work, and how much of that wait is over.
+
+    Each waits for its cooldown and for enough energy, whichever takes longer.
+    """
+    waits = {}
+    for ability, ready_at in (("shield", player.next_shield), ("repair", player.next_repair)):
+        cost, cooldown = ABILITY_ENERGY_COSTS[ability], ABILITY_COOLDOWNS[ability]
+        rest, missing = max(0, ready_at - now), max(0, cost - player.energy)
+        waits[ability] = [round(max(rest, missing / ENERGY_REGEN_RATE_PER_SECOND), 2),
+                          round(1 - max(rest / cooldown, missing / cost), 3)]
+    return waits
 
 
 def player_view(player: Player, map_id: str, viewer_id: str | None = None,
@@ -1482,6 +1524,7 @@ def player_view(player: Player, map_id: str, viewer_id: str | None = None,
         "deaths": player.deaths, "shielded": player.shield_until > now,
         "switch_remaining": round(max(0, player.switch_until - now), 2),
         "energy": round(player.energy, 1) if player.id == viewer_id else None,
+        "abilities": _ability_waits(player, now) if owner_view else None,
         "jumping": player.jump_until > now,
         "knocked": player.knockback_until > now,
         "dead": player.dead_until > now,
@@ -1563,16 +1606,22 @@ def _compact_public_players(players):
     ]
 
 
+def _projectile_view(projectile: dict):
+    return {key: round(value, 2) if key in PROJECTILE_FLOAT_FIELDS else value
+            for key, value in projectile.items() if key in PROJECTILE_VIEW_FIELDS}
+
+
+def _spent_view(projectile: dict):
+    """A finished shot: where it ended and whom it hurt on the way."""
+    hurt = [] if projectile["kind"] == "heal_beam" else projectile.get("hit_targets", [])
+    return {**_projectile_view(projectile), "hits": hurt}
+
+
 def _state_snapshot(room: Room):
     """Build state data shared by every viewer in one broadcast tick."""
     humans = sum(not player.is_bot for player in room.players.values())
     state_interval = _room_state_interval(humans)
     now = time.monotonic()
-    visible_projectiles = [
-        {key: round(value, 2) if key in PROJECTILE_FLOAT_FIELDS else value
-         for key, value in projectile.items() if key in PROJECTILE_VIEW_FIELDS}
-        for projectile in room.projectiles
-    ]
     return {
         "now": now,
         "server_time": round(now, 3),
@@ -1586,7 +1635,9 @@ def _state_snapshot(room: Room):
         },
         "map_vote_in": max(0, round(room.map_vote_deadline - now, 1)) if room.winner else 0,
         "players": [player_view(p, room.map_id, None, now) for p in room.players.values()],
-        "projectiles": visible_projectiles,
+        "projectiles": [_projectile_view(projectile) for projectile in room.projectiles],
+        # Only a broadcast fills this in, because it reaches everybody just once.
+        "spent": [],
         "pickup_spawns": [
             {"id": item["id"], "x": item["x"], "y": item["y"],
              "weapon": item["weapon"], "available": item["respawn_at"] <= now,
@@ -1640,7 +1691,7 @@ def room_view(room: Room, viewer_id: str | None = None, snapshot: dict | None = 
         "voted_map": room.map_votes.get(viewer_id) if viewer_id else None,
         "map_vote_in": snapshot["map_vote_in"],
         "players": players,
-        "projectiles": snapshot["projectiles"], "feed": room.feed[-10:],
+        "projectiles": snapshot["projectiles"], "spent": snapshot["spent"], "feed": room.feed[-10:],
         "pickup_spawns": snapshot["pickup_spawns"], "pickups": snapshot["pickups"],
         "resource_spawns": snapshot["resource_spawns"], "resources": snapshot["resources"],
         "server_time": snapshot["server_time"],
@@ -1658,6 +1709,10 @@ def room_card(room: Room):
 async def broadcast(room: Room, message: dict | None = None):
     is_state = message is None or message.get("type") == "state"
     snapshot = _state_snapshot(room) if is_state else None
+    if is_state:
+        snapshot["spent"] = [_spent_view(shot) for shot in room.unseen_shots]
+        room.unseen_shots.clear()
+        room.shown_id = room.next_id
     shared_state = is_state and len(room.sockets) >= STATE_SHARED_VIEW_THRESHOLD
     public_text = None
     private_texts = {}
@@ -1688,6 +1743,14 @@ async def broadcast(room: Room, message: dict | None = None):
                 for player_id, player in room.players.items()
                 if player_id in room.sockets
             }
+    # Put every state together before the first one goes out. Other pilots' input
+    # is handled in between, and the vote that starts the next round would leave
+    # its new number and map beside the old winner.
+    spectators = tuple(room.spectator_sockets.items())
+    views, spectator_view = {}, None
+    if is_state and not shared_state:
+        views = {player_id: room_view(room, player_id, snapshot) for player_id in room.sockets}
+        spectator_view = room_view(room, None, snapshot) if spectators else None
 
     async def deliver(player_id, socket):
         try:
@@ -1697,7 +1760,7 @@ async def broadcast(room: Room, message: dict | None = None):
                 if private_text:
                     await socket.send_text(private_text)
             elif is_state:
-                await socket.send_json(room_view(room, player_id, snapshot))
+                await socket.send_json(views[player_id])
             else:
                 await socket.send_json(message)
             return None
@@ -1718,7 +1781,7 @@ async def broadcast(room: Room, message: dict | None = None):
             if shared_state:
                 await socket.send_text(public_text)
             elif is_state:
-                await socket.send_json(room_view(room, None, snapshot))
+                await socket.send_json(spectator_view)
             else:
                 await socket.send_json(message)
             return None
@@ -1726,8 +1789,7 @@ async def broadcast(room: Room, message: dict | None = None):
             return spectator_id
 
     spectator_results = await asyncio.gather(
-        *(deliver_spectator(spectator_id, socket)
-          for spectator_id, socket in tuple(room.spectator_sockets.items()))
+        *(deliver_spectator(spectator_id, socket) for spectator_id, socket in spectators)
     )
     stale_spectators = [spectator_id for spectator_id in spectator_results if spectator_id]
     for spectator_id in stale_spectators:
@@ -1744,7 +1806,7 @@ async def broadcast(room: Room, message: dict | None = None):
     elif room.mode != "duel" and len(humans) == 1 and not any(p.is_bot for p in room.players.values()):
         bx, by = safe_spawn(room.map_id, room.players.values())
         bot = Player(id=f"bot-{secrets.token_hex(3)}", name="MITE-07", x=bx, y=by,
-                     hue="#f3bb61", weapon="seeker", is_bot=True)
+                     hue="#f3bb61", is_bot=True)
         room.players[bot.id] = bot
 
 
@@ -1764,32 +1826,8 @@ def _nearest_opponent(room: Room, player: Player):
 
 
 def _choose_bot_input(room: Room, bot: Player, now: float):
-    if now < bot.bot_next_think:
-        return
-    bot.bot_next_think = now + .16
-    target = _nearest_opponent(room, bot)
-    if not target:
-        bot.move_x = random.uniform(-.65, .65)
-        bot.move_y = random.uniform(-.65, .65)
-        bot.firing = False
-        return
-    dx, dy = target.x - bot.x, target.y - bot.y
-    distance = max(1, math.hypot(dx, dy))
-    bot.aim_x, bot.aim_y = target.x, target.y
-    if distance < 190:
-        bot.move_x, bot.move_y = dy / distance, -dx / distance
-    elif distance > 310:
-        bot.move_x, bot.move_y = dx / distance, dy / distance
-    else:
-        bot.move_x = bot.move_y = 0
-    bot.weapon = "seeker" if distance > 240 else "rotary"
-    if bot.is_zombie:
-        bot.weapon = "bug"
-        if distance > 235:
-            bot.move_x, bot.move_y = dx / distance, dy / distance
-        else:
-            bot.move_x = bot.move_y = 0
-    bot.firing = distance < 490
+    """Fill in one bot's controls for this tick; the behaviour lives in ``bots.py``."""
+    bots.drive(room, bot, now)
 
 
 def _apply_knockback(room: Room, target: Player, center_x: float, center_y: float,
@@ -1835,6 +1873,34 @@ def _fall_into_water(room: Room, player: Player, now: float):
     add_feed(room, player.name + " fell into the river")
 
 
+def _walk(room: Room, player: Player, dx: float, dy: float):
+    """Move one axis at a time, right up to whatever blocks the way.
+
+    A blocked step is halved until it fits. Dropping it whole would stop a
+    pilot up to 33 px short of the wall they dash into. The browser walks its
+    own pilot by the same rule (``slide`` in public/arena/game.js).
+    """
+    for step_x, step_y in ((dx, 0.0), (0.0, dy)):
+        if not (step_x or step_y):
+            continue
+        if not collides(room.map_id, player.x + step_x, player.y + step_y):
+            player.x += step_x
+            player.y += step_y
+            continue
+        while abs(step_x) + abs(step_y) > .5:
+            step_x, step_y = step_x / 2, step_y / 2
+            if not collides(room.map_id, player.x + step_x, player.y + step_y):
+                player.x += step_x
+                player.y += step_y
+
+
+def _advance_player(room: Room, player: Player, now: float):
+    """Walk a pilot up to this instant with the input they have held so far."""
+    dt = max(0.0, min(.09, now - player.moved_at))
+    player.moved_at = now
+    _move_player(room, player, dt, now)
+
+
 def _move_player(room: Room, player: Player, dt: float, now: float):
     if not player.is_bot and now - player.last_input > 1.3:
         player.move_x = player.move_y = 0
@@ -1871,19 +1937,18 @@ def _move_player(room: Room, player: Player, dt: float, now: float):
         PLAYER_SPEED_SCALE
     if player.is_zombie and room.mode == "zombie_coop":
         speed *= 1.1
-    if player.dash_until > now:
-        mx, my = player.dash_x, player.dash_y
-        speed = 660
-    elif mx or my:
-        length = math.hypot(mx, my) or 1
-        mx, my = mx / length, my / length
-    dx, dy = mx * speed * dt, my * speed * dt
-    if not collides(room.map_id, player.x + dx, player.y):
-        player.x += dx
-    if not collides(room.map_id, player.x, player.y + dy):
-        player.y += dy
+    # Only the part of this step the dash really covers. A bot starts its dash
+    # inside the tick, so the time before that is still an ordinary walk.
+    dash_time = max(0.0, min(now, player.dash_until) -
+                    max(now - dt, player.dash_until - DASH_SECONDS))
+    if dash_time:
+        _walk(room, player, player.dash_x * DASH_SPEED * dash_time,
+              player.dash_y * DASH_SPEED * dash_time)
+    if (mx or my) and dash_time < dt:
+        stride = speed * (dt - dash_time) / math.hypot(mx, my)
+        _walk(room, player, mx * stride, my * stride)
     _maybe_teleport_player(room, player, now)
-    if player.aiming and not (mx or my):
+    if player.aiming and not (mx or my) and player.dash_until <= now:
         if not player.aim_started:
             player.aim_started = now
     else:
@@ -1956,7 +2021,7 @@ def _spawn_projectile(room: Room, player: Player, now: float):
     rapid = player.upgrades.get("rapid", 0)
     cooldown = weapon["cooldown"] * (1 - rapid * .06)
     reload_time = weapon["reload"] * (1 - rapid * .08)
-    if not player.firing or now - player.last_shot < cooldown:
+    if not (player.firing or player.trigger_until > now) or now - player.last_shot < cooldown:
         return
     if ammo["mag"] == 0:
         if ammo["reserve"] < 0:
@@ -1972,6 +2037,7 @@ def _spawn_projectile(room: Room, player: Player, now: float):
                                   now - player.aim_started < weapon["charge"]):
         return
     player.last_shot = now
+    player.trigger_until = 0
     if in_cover(room.map_id, player.x, player.y):
         player.cover_exposed_until = max(player.cover_exposed_until,
                                          now + COVER_EXPOSURE_SECONDS)
@@ -2148,8 +2214,9 @@ def _reset_player_loadout(player: Player):
     """Respawn with the basic weapon, as in the reference game."""
     player.armor = 0
     player.cover_exposed_until = 0
-    player.owned_weapons = set(WEAPONS) if player.is_bot else {"pulse"}
-    player.weapon = "seeker" if player.is_bot else "pulse"
+    infected_bot = player.is_bot and player.is_zombie
+    player.weapon = "bug" if infected_bot else "pulse"
+    player.owned_weapons = {player.weapon}
     player.aim_started = 0
     player.switch_until = 0
     player.knockback_x = player.knockback_y = 0
@@ -2158,7 +2225,7 @@ def _reset_player_loadout(player: Player):
     for key, weapon in WEAPONS.items():
         if weapon["clip"] < 0:
             player.ammo[key] = {"mag": -1, "reserve": -1, "reload_until": 0}
-        elif player.is_bot:
+        elif key in player.owned_weapons:
             player.ammo[key] = {"mag": weapon["clip"], "reserve": -1, "reload_until": 0}
         else:
             player.ammo[key] = {"mag": 0, "reserve": 0, "reload_until": 0}
@@ -2192,9 +2259,10 @@ def _reset_round(room: Room, map_id: str, now: float):
     room.pickups = []
     room.resources = []
     room.projectiles.clear()
+    room.unseen_shots.clear()
     room.feed.clear()
     room.team_scores = {"0": 0, "1": 0}
-    room.next_id = 0
+    room.next_id = room.shown_id = 0
     room.started_at = now
     _make_flags(room)
     _make_pickups(room)
@@ -2218,7 +2286,7 @@ def _reset_round(room: Room, map_id: str, now: float):
         player.death_at = 0
         player.corpse_angle = 0
         player.death_feedback = player.hit_feedback = None
-        player.is_zombie = player.is_bot and room.mode == "zombie_coop"
+        player.is_zombie = player.is_bot and room.mode in {"zombie_coop", "zombie_dm"}
         player.hp = max_health(player)
         player.shield_until = player.jump_until = 0
         player.next_dash = player.portal_cooldown_until = 0
@@ -2455,8 +2523,8 @@ def _detonate_missile_pair(room: Room, first: dict, second: dict, x: float, y: f
 
 
 def _advance_projectiles(room: Room, dt: float, now: float):
-    remaining = []
-    for projectile in room.projectiles:
+    flying, remaining = room.projectiles, []
+    for projectile in flying:
         if projectile.get("detonated"):
             continue
         if projectile["kind"] == "heal_wave":
@@ -2506,8 +2574,8 @@ def _advance_projectiles(room: Room, dt: float, now: float):
                 projectile["distance_travelled"] = projectile.get("distance_travelled", 0) + \
                     math.hypot(nx - old_x, ny - old_y)
                 _impact(room, projectile, now, target)
+                projectile["hit_targets"].append(target.id)
                 if projectile.get("pierce", 0):
-                    projectile["hit_targets"].append(target.id)
                     if projectile["pierce"] > 0:
                         projectile["pierce"] -= 1
                     continue
@@ -2551,6 +2619,13 @@ def _advance_projectiles(room: Room, dt: float, now: float):
         if not collided:
             remaining.append(projectile)
     room.projectiles = [projectile for projectile in remaining if not projectile.get("detonated")]
+    # A shot into a wall or a rival at arm's length is over within its first tick,
+    # before any state could show it. The next state tells how it ended instead, or
+    # nobody would see its flash, hear its report or notice its blast.
+    if len(room.projectiles) < len(flying):
+        alive = {projectile["id"] for projectile in room.projectiles}
+        room.unseen_shots += [projectile for projectile in flying
+                              if projectile["id"] > room.shown_id and projectile["id"] not in alive]
 
 
 def _use_ability(room: Room, player: Player, ability: str, now: float):
@@ -2566,7 +2641,7 @@ def _use_ability(room: Room, player: Player, ability: str, now: float):
             dx, dy = player.aim_x - player.x, player.aim_y - player.y
             length = math.hypot(dx, dy) or 1
         player.dash_x, player.dash_y = dx / length, dy / length
-        player.dash_until = now + .20
+        player.dash_until = now + DASH_SECONDS
         player.jump_until = now + .45
         # ``swift`` cuts the dash cooldown down, one fifth of a second per tier.
         player.next_dash = now + max(.36, 1.8 - player.upgrades.get("swift", 0) * .18)
@@ -2574,13 +2649,13 @@ def _use_ability(room: Room, player: Player, ability: str, now: float):
     elif ability == "shield" and now >= player.next_shield:
         player.energy -= cost
         player.shield_until = now + 1.0
-        player.next_shield = now + 8
+        player.next_shield = now + ABILITY_COOLDOWNS["shield"]
         add_feed(room, f"{player.name} raised a ward")
         return True
     elif ability == "repair" and now >= player.next_repair:
         player.energy -= cost
         player.hp = min(max_health(player), player.hp + 22)
-        player.next_repair = now + 12
+        player.next_repair = now + ABILITY_COOLDOWNS["repair"]
         return True
     return False
 
@@ -2611,10 +2686,12 @@ def _make_resources(room: Room):
 
 def _collect_pickups(room: Room, now: float):
     for player in room.players.values():
-        if player.is_bot or player.is_zombie or player.dead_until > now:
+        if player.is_zombie or player.dead_until > now:
             continue
         for item in room.pickups:
             if item["respawn_at"] > now or math.hypot(player.x - item["x"], player.y - item["y"]) > 25:
+                continue
+            if player.is_bot and not bots.usable(item["weapon"]):
                 continue
             weapon = WEAPONS[item["weapon"]]
             ammo = player.ammo[item["weapon"]]
@@ -2624,17 +2701,19 @@ def _collect_pickups(room: Room, now: float):
                 loaded = min(ammo_size, weapon["clip"])
                 ammo["mag"] = loaded
                 ammo["reserve"] += ammo_size - loaded
-                add_feed(room, player.name + " picked up " + weapon["name"])
+                event = " picked up " + weapon["name"]
             else:
                 ammo["reserve"] += ammo_size
-                add_feed(room, player.name + " recovered " + weapon["name"] + " ammo")
+                event = " recovered " + weapon["name"] + " ammo"
+            if not player.is_bot:   # bots restock all the time; keep the feed readable
+                add_feed(room, player.name + event)
             item["respawn_at"] = now + ITEM_RESPAWN
             break
 
 
 def _collect_resources(room: Room, now: float):
     for player in room.players.values():
-        if player.is_bot or player.is_zombie or player.dead_until > now:
+        if player.is_zombie or player.dead_until > now:
             continue
         maximum_hp = max_health(player)
         for item in room.resources:
@@ -2651,7 +2730,8 @@ def _collect_resources(room: Room, now: float):
                     continue
                 player.armor = min(100, player.armor + resource["amount"])
             item["respawn_at"] = now + RESOURCE_RESPAWN
-            add_feed(room, player.name + " picked up " + resource["name"])
+            if not player.is_bot:
+                add_feed(room, player.name + " picked up " + resource["name"])
             break
 
 
@@ -2717,7 +2797,7 @@ async def run_room(room: Room):
             if player.is_bot:
                 _choose_bot_input(room, player, now)
             if not room.winner:
-                _move_player(room, player, dt, now)
+                _advance_player(room, player, now)
                 _spawn_projectile(room, player, now)
         if not room.winner:
             _collect_pickups(room, now)
@@ -2787,7 +2867,221 @@ def arena_leaderboard(limit: int = 10, hours: float = 24):
     return store.leaderboard(limit=limit, since_hours=max(1.0, min(720.0, hours)))
 
 
+# --- HTTP transport fallback -------------------------------------------------
+# Some hosting proxies refuse WebSocket upgrades that carry an Origin header,
+# and a browser always sends one. The same room handlers therefore also run
+# over HTTP long polling: POST to send, GET to receive.
+
+# A page that vanished without a goodbye is given up after this long. An open
+# page is never that quiet: the lobby reports in every half minute.
+HTTP_SILENCE_SECONDS = 120
+# How long an ended session still hands out what the page has not read yet.
+HTTP_AFTERLIFE_SECONDS = 10
+
+
+class _HttpSession:
+    def __init__(self, sid: str):
+        self.id = sid
+        # Each entry carries a sequence number so a replaced frame still counts
+        # as new work for the reader; list length alone would hide it.
+        self.items: list[tuple[int, str, bool]] = []
+        self.seq = 0
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.closed = False
+        self.wake = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    @property
+    def head(self) -> int:
+        return self.seq
+
+    def push(self, text: str) -> None:
+        # A reader that arrives late only needs the newest snapshot, so a queued
+        # state is replaced instead of piling up behind newer ones.
+        is_state = text.startswith('{"type":"state"') or text.startswith('{"type": "state"')
+        self.seq += 1
+        if is_state and self.items and self.items[-1][2]:
+            self.items[-1] = (self.seq, text, True)
+        else:
+            self.items.append((self.seq, text, is_state))
+            if len(self.items) > 2000:
+                del self.items[:len(self.items) - 2000]
+        self.wake.set()
+
+    def since(self, cursor: int) -> list[str]:
+        return [text for seq, text, _ in self.items if seq > cursor]
+
+    def shutdown(self) -> None:
+        self.closed = True
+        self.wake.set()
+        self.inbox.put_nowait(None)
+
+
+class _HttpSocket:
+    """The slice of the WebSocket API the room handlers actually use."""
+
+    def __init__(self, session: _HttpSession):
+        self.session = session
+        self.headers: dict[str, str] = {}
+
+    async def accept(self) -> None:
+        return None
+
+    async def send_json(self, payload) -> None:
+        self.session.push(json.dumps(payload, separators=(",", ":")))
+
+    async def send_text(self, text: str) -> None:
+        self.session.push(text)
+
+    async def receive_json(self):
+        try:
+            message = await asyncio.wait_for(self.session.inbox.get(),
+                                             timeout=HTTP_SILENCE_SECONDS)
+        except asyncio.TimeoutError as exc:
+            raise WebSocketDisconnect(code=1000) from exc
+        if message is None:
+            raise WebSocketDisconnect(code=1000)
+        return message
+
+    async def close(self, code: int = 1000) -> None:
+        self.session.shutdown()
+
+
+TRANSPORT_SESSIONS: dict[str, _HttpSession] = {}
+
+
+@router.post("/api/arena/transport/connect")
+async def transport_connect(payload: dict):
+    kind = str(payload.get("kind") or "arena")
+    session = _HttpSession(secrets.token_hex(16))
+    TRANSPORT_SESSIONS[session.id] = session
+    shim = _HttpSocket(session)
+    handler = arena_lobby_socket if kind == "lobby" else arena_socket
+
+    async def run() -> None:
+        try:
+            await handler(shim)
+        finally:
+            session.shutdown()
+            asyncio.get_running_loop().call_later(
+                HTTP_AFTERLIFE_SECONDS, TRANSPORT_SESSIONS.pop, session.id, None)
+
+    session.task = asyncio.create_task(run())
+    return {"sid": session.id}
+
+
+@router.post("/api/arena/transport/send")
+async def transport_send(payload: dict):
+    session = TRANSPORT_SESSIONS.get(str(payload.get("sid") or ""))
+    if session is None or session.closed:
+        return {"ok": False, "closed": True}
+    batch = payload.get("messages")
+    if isinstance(batch, list):
+        for message in batch:
+            if isinstance(message, dict):
+                await session.inbox.put(message)
+    else:
+        message = payload.get("message")
+        if isinstance(message, dict):
+            await session.inbox.put(message)
+    if payload.get("close"):
+        await session.inbox.put(None)
+    return {"ok": True}
+
+
+@router.get("/api/arena/transport/stream")
+async def transport_stream(sid: str, cursor: int = 0):
+    """Server push for HTTP clients: one long response, messages as they happen."""
+    from fastapi.responses import Response, StreamingResponse
+
+    session = TRANSPORT_SESSIONS.get(sid)
+    if session is None:
+        return Response(status_code=404)
+
+    def generator():
+        async def gen():
+            position = cursor
+            last_beat = time.monotonic()
+            yield ": ok\n\n"
+            while True:
+                # More may arrive while these lines are on their way out.
+                head, pending = session.head, session.since(position)
+                if pending:
+                    for text in pending:
+                        yield f"data: {text}\n\n"
+                    position = head
+                    yield f": cursor {position}\n\n"
+                    last_beat = time.monotonic()
+                    continue
+                if session.closed:
+                    # A stream that just stops looks like a cut line, and the
+                    # page would go on asking for the rest of it.
+                    yield ": closed\n\n"
+                    return
+                session.wake.clear()
+                try:
+                    await asyncio.wait_for(session.wake.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+                if time.monotonic() - last_beat > 10:
+                    yield ": ping\n\n"
+                    last_beat = time.monotonic()
+        return gen()
+
+    return StreamingResponse(generator(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/api/arena/transport/tick")
+async def transport_tick(payload: dict):
+    """One round trip per frame: deliver queued inputs and collect new output."""
+    session = TRANSPORT_SESSIONS.get(str(payload.get("sid") or ""))
+    if session is None:
+        return {"cursor": 0, "messages": [], "closed": True}
+    for message in payload.get("messages") or []:
+        if isinstance(message, dict):
+            await session.inbox.put(message)
+    cursor = int(payload.get("cursor") or 0)
+    wait = max(0.0, min(float(payload.get("wait") or 0.0), 1.0))
+    deadline = time.monotonic() + wait
+    while not session.closed and session.head <= cursor and time.monotonic() < deadline:
+        session.wake.clear()
+        remaining = deadline - time.monotonic()
+        try:
+            await asyncio.wait_for(session.wake.wait(), timeout=min(max(remaining, 0.01), 0.25))
+        except asyncio.TimeoutError:
+            pass
+    return {
+        "cursor": session.head,
+        "messages": session.since(cursor),
+        "closed": session.closed,
+    }
+
+
+@router.get("/api/arena/transport/poll")
+async def transport_poll(sid: str, cursor: int = 0, timeout: float = 15.0):
+    session = TRANSPORT_SESSIONS.get(sid)
+    if session is None:
+        return {"cursor": cursor, "messages": [], "closed": True}
+    deadline = time.monotonic() + max(0.0, min(timeout, 20.0))
+    while not session.closed and session.head <= cursor and time.monotonic() < deadline:
+        session.wake.clear()
+        remaining = deadline - time.monotonic()
+        try:
+            await asyncio.wait_for(session.wake.wait(), timeout=min(max(remaining, 0.01), 1.0))
+        except asyncio.TimeoutError:
+            pass
+    return {
+        "cursor": session.head,
+        "messages": session.since(cursor),
+        "closed": session.closed,
+    }
+
+
 @router.websocket("/ws/arena/lobby")
+# Some hosts only proxy WebSocket upgrades under the static app prefix,
+# so the same handler answers on both paths.
+@router.websocket("/arena/ws/lobby")
 async def arena_lobby_socket(socket: WebSocket):
     origin = socket.headers.get("origin")
     host = socket.headers.get("host")
@@ -2835,6 +3129,7 @@ async def arena_lobby_socket(socket: WebSocket):
 
 
 @router.websocket("/ws/arena")
+@router.websocket("/arena/ws")
 async def arena_socket(socket: WebSocket):
     origin = socket.headers.get("origin")
     host = socket.headers.get("host")
@@ -2985,11 +3280,18 @@ async def arena_socket(socket: WebSocket):
                 mx, my = message.get("x", 0), message.get("y", 0)
                 ax, ay = message.get("aim_x", player.aim_x), message.get("aim_y", player.aim_y)
                 if all(_finite(v) for v in (mx, my, ax, ay)):
-                    player.move_x = max(-1, min(1, float(mx)))
-                    player.move_y = max(-1, min(1, float(my)))
+                    mx, my = max(-1, min(1, float(mx))), max(-1, min(1, float(my)))
+                    # Finish the old direction first, so a turn or a stop happens
+                    # where the pilot made it and not at the next tick.
+                    if (mx, my) != (player.move_x, player.move_y) and not room.winner:
+                        _advance_player(room, player, now)
+                    player.move_x, player.move_y = mx, my
                     player.aim_x = max(0, min(WIDTH, float(ax)))
                     player.aim_y = max(0, min(HEIGHT, float(ay)))
-                player.firing = bool(message.get("fire"))
+                pressed = bool(message.get("fire"))
+                if pressed and not player.firing:
+                    player.trigger_until = now + CLICK_BUFFER_SECONDS
+                player.firing = pressed
                 player.aiming = bool(message.get("aiming"))
                 player.alternate_fire = bool(message.get("alt_fire"))
                 if not player.aiming:
@@ -3003,6 +3305,8 @@ async def arena_socket(socket: WebSocket):
             elif kind == "ability":
                 ability = message.get("ability")
                 if ability in {"dash", "shield", "repair"}:
+                    if ability == "dash" and not room.winner:
+                        _advance_player(room, player, now)
                     _use_ability(room, player, ability, now)
             elif kind == "upgrade" and message.get("upgrade") in UPGRADES:
                 upgrade = message["upgrade"]

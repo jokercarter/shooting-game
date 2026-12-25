@@ -20,6 +20,7 @@ Morrow Fields 是一款原创像素风俯视角在线竞技场游戏。玩家在
 - 每张地图都有一对成对传送门；角色、子弹和导弹穿过后会保留移动方向抵达另一端。
 - 草丛中的玩家在同一片草丛内可以互相看见；开火或受到伤害后会暴露 3 秒。
 - 导弹拥有像素爆炸、碎片、烟尘、屏幕闪光和镜头抖动效果。
+- 声音全部由程序实时合成，有左右方位和远近变化，音量可在设置中调节。
 - 支持房间码联机、机器人对手、旁观、房间聊天和短回放。
 - 支持高 DPI 画布渲染，在高分辨率屏幕上保持清晰的像素画面。
 
@@ -95,6 +96,7 @@ Morrow Fields is an original pixel-art, top-down online arena game. Move through
 - Each map has a paired portal route. Players, bullets, and missiles keep their travel direction when they teleport.
 - Players inside the same grass patch can see one another. Firing or taking damage reveals a hidden player for three seconds.
 - Missiles use layered pixel explosions, debris, smoke, screen flashes, and camera shake.
+- All sound is synthesised in the browser and follows direction and distance; the volume is in the settings.
 - Room-code multiplayer, bot opponents, spectating, room chat, and short replays are supported.
 - High-DPI canvas rendering keeps the pixel-art scene sharp on high-resolution displays.
 

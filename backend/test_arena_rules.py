@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import time
 
@@ -563,6 +564,32 @@ def test_player_view_publishes_remaining_reload_time_only_to_the_owner():
     assert "reload_remaining" not in observer_view["ammo"].get("lobber", {})
 
 
+def test_only_the_owner_learns_how_long_an_ability_still_waits():
+    now = time.monotonic()
+    room = arena.Room(code="WAITS", map_id="tidal")
+    player = room.players["pilot"] = make_player("pilot", energy=10)
+
+    def waits(viewer="pilot", at=now):
+        return arena.player_view(player, room.map_id, viewer, at)["abilities"]
+
+    # Short of energy, which comes back at one point a second.
+    assert waits() == {"shield": [23, .303], "repair": [10, .5]}
+    assert waits(None) is None and waits("rival") is None
+    player.energy = 100
+    assert waits() == {"shield": [0, 1], "repair": [0, 1]}
+    # Used: now the cooldown decides, for this ability alone.
+    assert arena._use_ability(room, player, "shield", now)
+    assert waits() == {"shield": [8, 0], "repair": [0, 1]}
+    assert waits(at=now + 6) == {"shield": [2, .75], "repair": [0, 1]}
+    # What the tile promises is what the server does.
+    assert not arena._use_ability(room, player, "shield", now + 7.99)
+    assert waits(at=now + 8) == {"shield": [0, 1], "repair": [0, 1]}
+    assert arena._use_ability(room, player, "shield", now + 8)
+    # Cooling down and short of energy at once: the longer wait counts.
+    player.energy = 3
+    assert waits(at=now + 8) == {"shield": [30, 0], "repair": [17, .15]}
+
+
 def test_player_view_keeps_loadout_private_and_publishes_remote_max_health():
     player = make_player("private-loadout")
     player.owned_weapons.add("lobber")
@@ -850,6 +877,176 @@ def test_support_resources_have_clear_spawn_points_and_are_published(map_id):
     assert {item["kind"] for item in view["resources"]} == {"health", "armor"}
 
 
+@pytest.mark.parametrize("map_id", arena.MAPS)
+def test_flags_and_supplies_stand_where_a_pilot_can_use_them(map_id):
+    room = arena.Room(code="STANDS", map_id=map_id, mode="ctf")
+    arena._make_flags(room)
+    for flag in room.flags.values():
+        assert not arena.collides(map_id, flag["home_x"], flag["home_y"])
+    map_def = arena.MAPS[map_id]
+    for x, y, _ in (*map_def["pickup_points"], *map_def["support_points"]):
+        # A portal would throw everybody who comes for it across the map.
+        assert all(math.hypot(x - gate["x"], y - gate["y"]) >= 100
+                   for gate in map_def["portals"])
+
+
+class _Reader:
+    """Stands in for a browser and keeps every message it gets."""
+    def __init__(self):
+        self.messages = []
+
+    async def send_json(self, message):
+        self.messages.append(message)
+
+    async def send_text(self, text):
+        self.messages.append(json.loads(text))
+
+
+def _pilot_at_a_wall(weapon="pulse", gap=2):
+    """Somebody who is about to fire into the wall right in front of them."""
+    wall_x, wall_y, _width, height, *_ = _flat_wall()
+    face = wall_x + arena.OBSTACLE_COLLISION_INSET
+    shooter = make_player("shooter", x=face - 16 - gap, y=wall_y + height / 2)
+    assert _clear("tidal", shooter.x, shooter.y, 16)
+    shooter.weapon, shooter.firing = weapon, True
+    shooter.owned_weapons.add(weapon)
+    shooter.aim_x, shooter.aim_y = shooter.x + 300, shooter.y
+    if arena.WEAPONS[weapon]["clip"] > 0:
+        shooter.ammo[weapon] = {"mag": 1, "reserve": 8, "reload_until": 0}
+    return shooter, face
+
+
+@pytest.mark.parametrize("weapon", ["pulse", "flare", "scatter"])
+def test_a_shot_into_a_wall_at_arms_length_is_told_once(weapon):
+    """It is over within its first tick, so no state ever shows it in flight."""
+    now = time.monotonic()
+    shooter, face = _pilot_at_a_wall(weapon)
+    reader, onlooker = _Reader(), _Reader()
+    room = arena.Room(code="WALL-SHOT", map_id="tidal", players={shooter.id: shooter},
+                      sockets={shooter.id: reader}, spectator_sockets={"guest": onlooker})
+    asyncio.run(arena.broadcast(room))
+
+    arena._spawn_projectile(room, shooter, now)
+    fired = [shot["id"] for shot in room.projectiles]
+    arena._advance_projectiles(room, .05, now)
+    assert fired and room.projectiles == []
+    # Whoever joins right now sees the room as it is and takes nothing from the others.
+    assert arena.room_view(room, shooter.id)["spent"] == []
+    asyncio.run(arena.broadcast(room))
+    asyncio.run(arena.broadcast(room))
+
+    for messages in (reader.messages, onlooker.messages):
+        before, told, after = messages
+        assert before["spent"] == after["spent"] == told["projectiles"] == []
+        assert [shot["id"] for shot in told["spent"]] == fired
+        for shot in told["spent"]:
+            assert (shot["owner"], shot["weapon"], shot["hits"]) == (shooter.id, weapon, [])
+            assert shot["x"] == pytest.approx(face, abs=26)
+            assert shot["vx"] > 0
+            assert bool(shot["blast"]) == (weapon == "flare")
+
+
+def test_a_hit_at_arms_length_names_whom_it_hurt():
+    now = time.monotonic()
+    shooter, rival = make_player("shooter"), make_player("rival", x=OPEN_X + 40)
+    shooter.aim_x, shooter.aim_y, shooter.firing = rival.x, rival.y, True
+    reader = _Reader()
+    room = arena.Room(code="ARMS-LENGTH", map_id="tidal", sockets={"shooter": reader},
+                      players={"shooter": shooter, "rival": rival})
+
+    arena._spawn_projectile(room, shooter, now)
+    arena._advance_projectiles(room, .05, now)
+    asyncio.run(arena.broadcast(room))
+
+    assert rival.hp == 72
+    assert [shot["hits"] for shot in reader.messages[-1]["spent"]] == [["rival"]]
+
+
+def test_a_healing_beam_does_not_name_whom_it_reached():
+    """An ally may stand in tall grass, out of sight of the other team."""
+    now = time.monotonic()
+    source = make_player("source", x=200, y=200, hp=80, team=0)
+    ally = make_player("ally", x=240, y=200, hp=55, team=0)
+    source.weapon, source.firing = "healing_wave", True
+    source.aim_x, source.aim_y = ally.x, ally.y
+    source.ammo["healing_wave"] = {"mag": 40, "reserve": 60, "reload_until": 0}
+    reader = _Reader()
+    room = arena.Room(code="QUIET-HEAL", map_id="tidal", mode="team_dm", sockets={"source": reader},
+                      players={"source": source, "ally": ally})
+
+    arena._spawn_projectile(room, source, now)
+    arena._advance_projectiles(room, .05, now)
+    asyncio.run(arena.broadcast(room))
+
+    assert ally.hp == 60
+    assert [(shot["weapon"], shot["hits"]) for shot in reader.messages[-1]["spent"]] == [("healing_wave", [])]
+
+
+def test_a_shot_that_was_seen_in_flight_is_not_told_again():
+    now = time.monotonic()
+    shooter, _face = _pilot_at_a_wall(gap=40)
+    reader = _Reader()
+    room = arena.Room(code="SEEN", map_id="tidal", players={shooter.id: shooter}, sockets={shooter.id: reader})
+
+    arena._spawn_projectile(room, shooter, now)
+    for tick in range(3):
+        arena._advance_projectiles(room, .05, now + tick * .05)
+        asyncio.run(arena.broadcast(room))
+
+    assert [len(message["projectiles"]) for message in reader.messages] == [1, 0, 0]
+    assert [message["spent"] for message in reader.messages] == [[], [], []]
+
+
+def test_everybody_in_a_full_room_is_told_even_though_states_are_rarer_there():
+    """With sixteen people a state follows only every other tick."""
+    now = time.monotonic()
+    shooter, _face = _pilot_at_a_wall(gap=40)
+    others = [make_player(f"pilot-{index}") for index in range(15)]
+    room = arena.Room(code="FULL-HOUSE", map_id="tidal", players={p.id: p for p in (shooter, *others)})
+    room.sockets = {player_id: _Reader() for player_id in room.players}
+
+    arena._spawn_projectile(room, shooter, now)
+    fired = [shot["id"] for shot in room.projectiles]
+    for tick in range(2):
+        arena._advance_projectiles(room, .05, now + tick * .05)
+    assert room.projectiles == []
+    asyncio.run(arena.broadcast(room))
+    asyncio.run(arena.broadcast(room))
+
+    for player_id, reader in room.sockets.items():
+        states = [message for message in reader.messages if message["type"] == "state"]
+        assert [[shot["id"] for shot in state["spent"]] for state in states] == [fired, []]
+        # The waits travel in the private part alone.
+        assert not any(player.get("abilities") for state in states for player in state["players"])
+        own = next(message["player"] for message in reader.messages if message["type"] == "private")
+        assert own["id"] == player_id and set(own["abilities"]) == {"shield", "repair"}
+
+
+def test_a_new_round_starts_without_the_last_shots_of_the_old_one():
+    now = time.monotonic()
+    shooter, _face = _pilot_at_a_wall()
+    reader = _Reader()
+    room = arena.Room(code="NEXT-ROUND", map_id="tidal", players={shooter.id: shooter}, sockets={shooter.id: reader})
+    room.next_id = room.shown_id = 500
+
+    arena._spawn_projectile(room, shooter, now)
+    arena._advance_projectiles(room, .05, now)
+    assert len(room.unseen_shots) == 1
+    arena._reset_round(room, "tidal", now)
+    asyncio.run(arena.broadcast(room))
+    assert reader.messages[-1]["spent"] == []
+
+    # The numbers start over, and the first shot of the new round counts as unseen.
+    again, _face = _pilot_at_a_wall()
+    shooter.x, shooter.y, shooter.aim_x, shooter.aim_y = again.x, again.y, again.aim_x, again.aim_y
+    shooter.firing, shooter.last_shot, shooter.switch_until = True, 0, 0
+    arena._spawn_projectile(room, shooter, now + 5)
+    arena._advance_projectiles(room, .05, now + 5)
+    asyncio.run(arena.broadcast(room))
+    assert [shot["owner"] for shot in reader.messages[-1]["spent"]] == [shooter.id]
+    assert reader.messages[-1]["spent"][0]["id"] < 500
+
+
 def test_health_and_armor_resources_restore_the_matching_stat_and_respawn():
     now = time.monotonic()
     room = arena.Room(code="SUPPORT-COLLECT", map_id="tidal")
@@ -995,9 +1192,10 @@ def test_a_dead_pilot_respawns_on_a_fresh_legal_spot():
     assert victim.dead_until == 0
     assert victim.death_at == 0
     assert victim.hp == arena.max_health(victim)
-    # The corpse is gone and the pilot re-materialised somewhere else.
+    # The corpse is gone and the pilot re-materialised somewhere else, clear of
+    # every obstacle by the size of its own body. Close to a wall is legal.
     assert (victim.x, victim.y) != (death_x, death_y)
-    assert not arena.collides("tidal", victim.x, victim.y, 20)
+    assert not arena.collides("tidal", victim.x, victim.y)
 
 
 def test_falling_into_the_water_leaves_a_corpse_instead_of_teleporting():
@@ -1524,3 +1722,141 @@ def test_arc_shots_publish_a_landing_point_for_the_client_renderer():
     # The landing point must sit ahead of the throw, not behind it.
     assert view["target_x"] > player.x
     assert view["total_life"] > 0
+
+
+def test_wall_lookup_matches_the_visible_footprints():
+    """The per-map lookup table must stay a pure speed-up of the drawn blocks."""
+    for map_id, definition in arena.MAPS.items():
+        rects = [arena._visual_obstacle_rect(item) for item in definition["obstacles"]]
+        for x in range(60, arena.WIDTH - 60, 37):
+            for y in range(60, arena.HEIGHT - 60, 41):
+                touching = any(x + 16 > left and x - 16 < left + width and
+                               y + 16 > top and y - 16 < top + height
+                               for left, top, width, height in rects)
+                assert arena.collides(map_id, x, y, include_water=False) == touching
+
+
+@pytest.mark.parametrize("dashing", [False, True])
+def test_running_or_dashing_into_a_wall_ends_against_it(dashing):
+    """Stopping a whole step short left a gap of up to 33 px after a dash."""
+    wall_x, wall_y, _width, height, *_ = _flat_wall()
+    contact = wall_x + arena.OBSTACLE_COLLISION_INSET - 16
+    for gap in range(14, 78, 5):
+        now = time.monotonic()
+        room = arena.Room(code="WALL-CONTACT", map_id="tidal")
+        player = make_player("pilot", x=contact - gap, y=wall_y + height / 2)
+        room.players[player.id] = player
+        player.last_input = player.moved_at = now
+        player.move_x = 1
+        if dashing:
+            assert arena._use_ability(room, player, "dash", now)
+        for tick in range(1, 5 if dashing else 13):
+            arena._advance_player(room, player, now + tick * .05)
+        assert contact - 1 <= player.x <= contact
+
+
+def test_a_dash_covers_the_same_ground_whenever_it_starts():
+    """Only the time spent dashing counts, however it falls between two ticks."""
+    for phase in (.001, .012, .025, .037, .049):
+        now = time.monotonic()
+        room = arena.Room(code="DASH-LENGTH", map_id="tidal")
+        player = make_player("pilot")
+        room.players[player.id] = player
+        player.last_input = player.moved_at = now
+        player.move_x = 1
+        assert arena._use_ability(room, player, "dash", now)
+        player.move_x = 0
+        for tick in range(6):
+            arena._advance_player(room, player, now + phase + tick * .05)
+        assert player.x - OPEN_X == pytest.approx(arena.DASH_SPEED * .2)
+
+
+def test_a_dash_decided_inside_the_tick_is_not_longer():
+    """Bots choose just before their step is settled, people between two ticks."""
+    now = time.monotonic()
+    room = arena.Room(code="DASH-TICK", map_id="tidal")
+    player = make_player("bot")
+    room.players[player.id] = player
+    player.last_input = player.moved_at = now
+    player.move_x = 1
+    assert arena._use_ability(room, player, "dash", now + .05)
+    player.move_x = 0
+    for tick in range(1, 8):
+        arena._advance_player(room, player, now + tick * .05)
+    assert player.x - OPEN_X == pytest.approx(arena.DASH_SPEED * arena.DASH_SECONDS)
+
+
+def test_a_turn_between_two_ticks_happens_where_the_pilot_made_it():
+    now = time.monotonic()
+    room = arena.Room(code="TURN", map_id="tidal")
+    player = make_player("pilot")
+    room.players[player.id] = player
+    player.last_input = player.moved_at = now
+    player.move_x, player.move_y = 1, 0
+
+    # The new keys arrive 20 ms after one tick and 30 ms before the next.
+    arena._advance_player(room, player, now + .02)
+    player.move_x, player.move_y = 0, 1
+    arena._advance_player(room, player, now + .05)
+
+    speed = 192 * arena.PLAYER_SPEED_SCALE
+    assert player.x - OPEN_X == pytest.approx(speed * .02)
+    assert player.y - OPEN_Y == pytest.approx(speed * .03)
+
+
+def _fire_ticks(room, player, start, ticks=8):
+    """Run the shooting half of the room tick and report which ticks fired."""
+    fired = []
+    for tick in range(1, ticks + 1):
+        before = player.last_shot
+        arena._spawn_projectile(room, player, start + tick * .05)
+        if player.last_shot != before:
+            fired.append(tick)
+    return fired
+
+
+def test_a_click_that_ends_before_the_next_tick_still_fires_once():
+    now = time.monotonic()
+    room = arena.Room(code="CLICK", map_id="tidal")
+    player = make_player("pilot")
+    room.players[player.id] = player
+    player.aim_x = player.x + 200
+    player.trigger_until, player.firing = now + arena.CLICK_BUFFER_SECONDS, False
+
+    assert _fire_ticks(room, player, now) == [1]
+
+
+def test_a_click_just_before_the_weapon_is_ready_is_not_lost():
+    now = time.monotonic()
+    room = arena.Room(code="EARLY-CLICK", map_id="tidal")
+    player = make_player("pilot")
+    room.players[player.id] = player
+    player.aim_x = player.x + 200
+    cooldown = arena.WEAPONS["pulse"]["cooldown"]
+    # Ready again 80 ms from now: inside the buffer, so the click waits for it.
+    player.last_shot = now + .08 - cooldown
+    player.trigger_until = now + arena.CLICK_BUFFER_SECONDS
+    assert _fire_ticks(room, player, now) == [2]
+
+    # A click long before that is dropped, so nothing fires out of the blue.
+    player.last_shot = now + .30 - cooldown
+    player.trigger_until = now + arena.CLICK_BUFFER_SECONDS
+    assert _fire_ticks(room, player, now) == []
+
+
+def test_the_socket_remembers_a_click_between_two_ticks():
+    with TestClient(public_app) as client, client.websocket_connect("/arena/ws") as socket:
+        socket.send_json({"type": "join", "name": "Clicker", "map": "tidal", "mode": "normal"})
+        welcome = socket.receive_json()
+        assert welcome["type"] == "welcome"
+        pilot = arena.rooms[welcome["room"]].players[welcome["id"]]
+        aim = {"aim_x": 1500, "aim_y": 1000, "x": 0, "y": 0}
+        socket.send_json({"type": "input", "fire": True, **aim})
+        socket.send_json({"type": "input", "fire": False, **aim})
+        for _ in range(30):
+            socket.receive_json()
+            # Ask the pilot, not the list of shots: next to a wall a shot is over
+            # within its first tick and never gets into a state.
+            if pilot.last_shot > 0:
+                return
+        raise AssertionError("the click never became a shot")

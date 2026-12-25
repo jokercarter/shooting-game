@@ -220,6 +220,37 @@ def test_ended_and_full_rooms_return_actionable_error_codes():
                 assert welcome(late)["code"] == "match_ended"
 
 
+def test_a_state_never_mixes_two_rounds():
+    class Socket:
+        def __init__(self): self.states = []
+        async def send_json(self, value):
+            self.states.append(value)
+            # Somebody starts to watch while the states go out.
+            room.spectator_sockets.setdefault("late", late)
+
+    late = Socket()
+    room = arena.Room(code="SEAM", map_id="tidal", mode="normal")
+    for name in ("one", "two"):
+        room.players[name] = pilot(name)
+        room.sockets[name] = Socket()
+    room.spectator_sockets["guest"] = Socket()
+    listeners = [*room.sockets.values(), *room.spectator_sockets.values()]
+    room.winner = "draw"
+
+    async def last_vote_arrives_while_states_go_out():
+        sending = asyncio.create_task(arena.broadcast(room))
+        asyncio.get_running_loop().call_soon(arena._reset_round, room, "glass", time.monotonic())
+        await sending
+        await arena.broadcast(room)
+
+    asyncio.run(last_vote_arrives_while_states_go_out())
+
+    for listener in listeners:
+        assert [(state["round_number"], state["map"], state["winner"]) for state in listener.states] == [
+            (1, "tidal", "draw"), (2, "glass", None)]
+    assert [(state["round_number"], state["winner"]) for state in late.states] == [(2, None)]
+
+
 def test_two_completed_rounds_settle_once_and_broadcast_fresh_builds():
     def until(socket, predicate):
         for _ in range(300):

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morrow Fields 音效试听</title>
+<style>
+  :root{color-scheme:light;--ink:#24352d;--soft:#5d7067;--line:#cdd8cf;--page:#f1f5ee;--card:#fff;--accent:#2f7d63}
+  *{box-sizing:border-box}
+  body{margin:0;padding:20px 24px 48px;background:var(--page);color:var(--ink);font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+  main{max-width:1080px;margin:auto}
+  h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 8px}
+  p{margin:0 0 10px;color:var(--soft);max-width:70ch}
+  .bar{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center;padding:10px 0;background:var(--page);border-bottom:1px solid var(--line)}
+  .bar label{display:flex;gap:8px;align-items:center}
+  output{min-width:3.2em;font-variant-numeric:tabular-nums}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
+  button{font:inherit;text-align:left;padding:8px 11px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);cursor:pointer}
+  button small{display:block;color:var(--soft);font-size:12px}
+  button:hover{border-color:var(--accent)}
+  button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button:active,button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:active small,button[aria-pressed=true] small{color:#fff}
+  canvas{display:block;width:100%;max-width:750px;border:1px solid var(--line);border-radius:7px;background:var(--card);cursor:crosshair}
+  #status{color:var(--soft);font-size:13px;font-variant-numeric:tabular-nums}
+</style>
+<main>
+  <h1>Morrow Fields 音效试听</h1>
+  <p>所有声音都由代码实时合成。每次播放有轻微变化，多点几下再判断。游戏里的默认音量是 35%。</p>
+  <div class="bar">
+    <label>主音量 <input id="volume" type="range" min="0" max="1" step="0.05" value="0.35"><output id="volume-value">35%</output></label>
+    <label><input id="hold" type="checkbox"> 武器按真实射速连射（再点一次停）</label>
+    <span id="status">点任意按钮开始</span>
+  </div>
+
+  <h2>武器开火</h2><div class="grid" id="shots"></div>
+  <h2>子弹命中</h2><div class="grid" id="impacts"></div>
+  <h2>爆炸</h2>
+  <p><label>爆炸半径 <input id="blast" type="range" min="45" max="130" value="65"> <output id="blast-value">65</output></label></p>
+  <div class="grid" id="blasts"></div>
+  <h2>战斗反馈</h2><div class="grid" id="combat"></div>
+  <h2>物品和技能</h2><div class="grid" id="items"></div>
+  <h2>界面和流程</h2><div class="grid" id="flow"></div>
+  <h2>环境音</h2><p>切换时会淡入淡出，大约 2 秒。鸟叫和虫鸣隔几秒才有一次。</p><div class="grid" id="ambience"></div>
+  <h2>方向和距离</h2>
+  <p>你在圆点处，方框是屏幕能看到的范围。点击任意位置，在那里播放选中的声音。</p>
+  <p><label>声音 <select id="space-sound"><option value="shot">最近点过的武器</option><option value="explosion">爆炸</option><option value="dash">冲刺</option></select></label></p>
+  <canvas id="space" width="1500" height="1000" aria-label="点击地图位置播放声音"></canvas>
+  <h2>混战</h2><p>模拟 8 秒多人交火，听听自己的命中声是否清楚。</p>
+  <div class="grid"><button id="fight">开始混战<small>8 秒</small></button></div>
+</main>
+<script src="../public/arena/audio.js"></script>
+<script>
+(()=>{
+  const audio=window.MorrowAudio,$=id=>document.getElementById(id);
+  if(!audio){$('status').textContent='没有找到 ../public/arena/audio.js，请保持文件在项目的 tools 目录里打开。';return}
+  // [id, 游戏里的名字, 听感说明, 射击间隔毫秒]
+  const weapons=[['pulse','Pulse Needle','细亮的能量针',850],['lobber','Cinder Arc','空管抛射',2750],['flame','Ember Reach','连续火焰',100],
+    ['rotary','Thorn Wheel','短促机炮',100],['flare','Comet Driver','重型火箭',2750],['prism','Prism Thread','玻璃敲击',850],
+    ['seeker','Morrow Seeker','上扬哨音',3500],['cursor','Wayfinder','两声锁定',3500],['scatter','Shard Bloom','霰弹碎片',1100],
+    ['rapid_flare','Comet Swarm','轻型火箭',750],['rapid_lobber','Cinder Rain','木质敲击',900],['healing_wave','Heartroot Beam','柔和和弦',250],
+    ['energy_sniper','Aurora Lance','电光爆裂',1000],['bug','Mite Bloom','虫鸣嗡响',3250]];
+  const groups={
+    combat:[['hit','自己打中人'],['kill','击杀'],['hurt','自己受伤'],['death','死亡'],['empty','空弹'],['reload_start','开始换弹'],['reload_done','换弹完成'],['switch','切换武器']],
+    items:[['pickup','捡到武器'],['health','捡到血包'],['armor','捡到护甲'],['dash','冲刺'],['shield','护盾'],['repair','修复'],['portal','传送门']],
+    flow:[['levelup','升级'],['upgrade','选择强化'],['respawn','重生'],['match_end','比赛结束'],['ui_click','按钮点击'],['ui_hover','按钮悬停']],
+  };
+  let lastWeapon='pulse',loop=0,loopButton=null;
+  function button(parent,title,note,action){
+    const node=document.createElement('button'),small=document.createElement('small');
+    node.textContent=title;small.textContent=note;node.append(small);
+    node.addEventListener('click',()=>{audio.unlock();action(node)});$(parent).append(node);return node;
+  }
+  function stopLoop(){clearInterval(loop);loop=0;loopButton?.setAttribute('aria-pressed','false');loopButton=null}
+  function shoot(id,every,node){
+    lastWeapon=id;const same=loopButton===node;stopLoop();
+    if(same)return;
+    audio.play('shot',{weapon:id,own:true});
+    if($('hold').checked){loopButton=node;node.setAttribute('aria-pressed','true');loop=setInterval(()=>audio.play('shot',{weapon:id,own:true}),every)}
+  }
+  for(const[id,name,note,every]of weapons){
+    button('shots',name,note,node=>shoot(id,every,node));
+    button('impacts',name,id,()=>audio.play('impact',{weapon:id}));
+  }
+  button('shots','Aurora Lance 副攻击','低沉能量球',node=>{stopLoop();audio.play('shot',{weapon:'energy_sniper',kind:'energy_orb',own:true})});
+  button('blasts','按上面的半径播放','拖动滑块比较',()=>audio.play('explosion',{strength:Number($('blast').value)}));
+  for(const[size,note]of[[45,'小'],[65,'中'],[93,'大'],[130,'最大']])button('blasts','半径 '+size,note,()=>audio.play('explosion',{strength:size}));
+  for(const[parent,list]of Object.entries(groups))for(const[id,label]of list)button(parent,label,id,()=>audio.play(id,{own:true}));
+  const beds=[['tidal','林间风和鸟叫'],['glass','果园虫鸣'],['ember','遗迹空旷的风'],[null,'关闭']].map(([id,label])=>
+    button('ambience',label,id||'无',node=>{audio.setAmbience(id);beds.forEach(bed=>bed.setAttribute('aria-pressed',String(bed===node&&id!==null)))}));
+
+  $('volume').addEventListener('input',event=>{audio.setVolume(Number(event.target.value));$('volume-value').textContent=Math.round(event.target.value*100)+'%'});
+  $('blast').addEventListener('input',event=>{$('blast-value').textContent=event.target.value});
+  $('hold').addEventListener('change',event=>{if(!event.target.checked)stopLoop()});
+  audio.setVolume(.35);audio.setListener(1500,1000);
+
+  const canvas=$('space'),pen=canvas.getContext('2d');
+  function map(x,y){
+    pen.clearRect(0,0,1500,1000);pen.lineWidth=3;
+    pen.strokeStyle='#cdd8cf';pen.beginPath();pen.arc(750,500,700,0,7);pen.stroke();
+    pen.strokeStyle='#2f7d63';pen.strokeRect(750-222,500-147,445,295);
+    pen.fillStyle='#2f7d63';pen.beginPath();pen.arc(750,500,10,0,7);pen.fill();
+    pen.fillStyle='#5d7067';pen.font='24px "Segoe UI","Microsoft YaHei",sans-serif';pen.fillText('圆圈外听不到',24,44);
+    if(x!==undefined){
+      pen.fillStyle='#c2603a';pen.beginPath();pen.arc(x/2,y/2,10,0,7);pen.fill();
+      pen.fillText('距离 '+Math.round(Math.hypot(x-1500,y-1000)),24,80);
+    }
+  }
+  map();
+  canvas.addEventListener('click',event=>{
+    audio.unlock();
+    const box=canvas.getBoundingClientRect(),x=(event.clientX-box.left)/box.width*3000,y=(event.clientY-box.top)/box.height*2000;
+    map(x,y);audio.play($('space-sound').value,{x,y,weapon:lastWeapon,strength:Number($('blast').value)});
+  });
+
+  let fighting=0;
+  $('fight').addEventListener('click',()=>{
+    audio.unlock();clearInterval(fighting);stopLoop();
+    let tick=0;const near=()=>({x:1500+(Math.random()-.5)*1600,y:1000+(Math.random()-.5)*1100});
+    fighting=setInterval(()=>{
+      tick++;
+      if(tick%2===0)audio.play('shot',{weapon:'rotary',own:true,x:1510,y:1000});
+      if(tick%5===0)audio.play('hit',{own:true});
+      if(Math.random()<.45)audio.play('shot',{weapon:weapons[Math.floor(Math.random()*weapons.length)][0],own:false,...near()});
+      if(Math.random()<.35)audio.play('impact',{weapon:weapons[Math.floor(Math.random()*weapons.length)][0],...near()});
+      if(Math.random()<.09)audio.play('explosion',{strength:45+Math.random()*85,...near()});
+      if(Math.random()<.04)audio.play('hurt',{own:true});
+      if(tick%50===0)audio.play('kill',{own:true});
+      if(tick>=160)clearInterval(fighting);
+    },50);
+  });
+  setInterval(()=>{
+    const now=audio._stats(),states={running:'运行中',suspended:'已暂停'};
+    if(now.state)$('status').textContent=`${states[now.state]||now.state}，正在响 ${now.active} 个，已播放 ${now.played}，限流 ${now.limited}`;
+  },250);
+})();
+</script>
+</html>
