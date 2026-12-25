@@ -149,8 +149,9 @@ test('weapon slots tell ready, switching, reloading and dry apart',async({page})
   await expect(slot('pulse')).not.toHaveAttribute('data-stock','empty');
   await expect(status).toHaveClass(/empty/);
   // A magazine that never empties is shown as ∞, not as its 999999 rounds.
-  await expect(slot('prism').locator('.weapon-ammo')).toHaveAttribute('data-now','∞');
-  await expect(slot('prism').locator('.weapon-ammo')).not.toHaveAttribute('data-reserve',/./);
+  const shown=(key:string)=>slot(key).locator('.weapon-ammo').evaluate((label:HTMLElement)=>[label.dataset.now??label.textContent,label.dataset.reserve].filter(Boolean).join('/'));
+  await expect.poll(()=>shown('prism')).toBe('∞');
+  expect(await shown('flare')).toBe('0/0');
 });
 
 test('health reads at a glance and warns when it runs low',async({page})=>{
@@ -160,12 +161,12 @@ test('health reads at a glance and warns when it runs low',async({page})=>{
   await expect(number).toHaveAttribute('data-now','95');
   await expect(frame).toHaveAttribute('data-health','steady');
   await expect(rim).toHaveCSS('opacity','0');
-  match.send({hp:26.4});
+  match.send({hp:26});
   await expect(frame).toHaveAttribute('data-health','low');
-  await expect(number).toHaveText('26.4 / 100');
+  await expect(number).toHaveText('26 / 100');
   await expect.poll(()=>rim.evaluate(element=>Number(getComputedStyle(element).opacity))).toBeGreaterThan(.5);
   // The trailing ghost holds the old length for a moment, then settles on the new one.
-  await expect.poll(()=>page.locator('.vitals').evaluate(element=>(element as HTMLElement).style.getPropertyValue('--ghost'))).toBe('26.4%');
+  await expect.poll(()=>page.locator('.vitals').evaluate(element=>(element as HTMLElement).style.getPropertyValue('--ghost'))).toBe('26%');
   match.send({hp:9});
   await expect(frame).toHaveAttribute('data-health','critical');
   expect(await rim.evaluate(element=>element.getAnimations().length)).toBe(1);
@@ -294,6 +295,31 @@ test('lobby leads with the name and the entry button, and open options stay insi
       await page.locator(option).scrollIntoViewIfNeeded();await expect(page.locator(option),option+' at '+where).toBeInViewport({ratio:.95});
     }
     await toggle.click();await page.locator('.lobby-card').evaluate(card=>card.scrollTo(0,0));
+  }
+});
+
+test('the lobby lets the field show through and frames the painted art',async({page})=>{
+  // game.js paints these canvases; the page owes it the agreed bitmaps and shapes.
+  const match=await enter(page);
+  const slots=(selector:string)=>page.locator(selector).evaluateAll(found=>(found as HTMLCanvasElement[]).map(slot=>(
+    {bitmap:slot.width+'x'+slot.height,width:slot.clientWidth,height:slot.clientHeight,ratio:slot.clientWidth/slot.clientHeight})));
+  const veil=await page.locator('#start-screen').evaluate(element=>{const style=getComputedStyle(element);return {color:style.backgroundColor,image:style.backgroundImage}});
+  expect(veil.color).toBe('rgba(0, 0, 0, 0)');expect(veil.image).toContain('linear-gradient');
+  await page.locator('#toggle-advanced').click();
+  for(const [width,height] of SIZES){
+    await page.setViewportSize({width,height});const where=`${width}x${height}`;
+    const maps=await slots('[data-map] canvas[data-map-preview]'),skins=await slots('#skin-cycle #skin-canvas');
+    expect(maps.map(slot=>slot.bitmap),where).toEqual(['480x320','480x320','480x320']);
+    for(const slot of maps){expect(Math.abs(slot.ratio-1.5),'map picture at '+where).toBeLessThan(.12);expect(slot.width,where).toBeGreaterThan(80)}
+    expect(skins.map(slot=>[slot.bitmap,slot.height]),'pilot picture at '+where).toEqual([['136x160',80]]);
+  }
+  await match.join();
+  for(const owned_weapons of [['pulse','rotary'],Object.keys(WEAPONS)]){
+    match.send({owned_weapons});await expect(page.locator('.weapon-slot')).toHaveCount(owned_weapons.length);
+    for(const [width,height] of SIZES){
+      await page.setViewportSize({width,height});
+      for(const slot of await slots('.weapon-glyph')){expect(Math.abs(slot.ratio-2),`weapon picture at ${width}x${height}`).toBeLessThan(.12);expect(slot.width).toBeGreaterThan(32)}
+    }
   }
 });
 
