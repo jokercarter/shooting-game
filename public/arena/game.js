@@ -6,6 +6,19 @@
   // more of the field than anyone else.
   const VIEW_AREA = 960*640, MAX_BACKING = 4.1e6;
   let W = 960, H = 640;
+  // The panels are drawn for Bahnschrift and Segoe UI, which only Windows has. Where
+  // the stand-in runs wider, as on most phones, every text is set that much smaller
+  // and takes the same room. Designed widths at 100px, for the three texts below.
+  (function fitFonts(){
+    const root=document.documentElement,pen=document.createElement('canvas').getContext('2d');
+    const width=(family,text)=>{pen.font='600 100px '+family;return pen.measureText(text).width};
+    const fonts=[['--font-num',215,759,527],['--font-ui',222,759,553]].map(([name,...designed])=>{
+      const family=getComputedStyle(root).getPropertyValue(name);
+      const wider=Math.max(...['0000','HEALTH ENERGY','Move speed'].map((text,index)=>width(family,text)/designed[index]));
+      return {wider,zero:width(family,'0')/100};
+    });
+    if(fonts.some(font=>font.wider>1.02))root.style.setProperty('--fit','ch-width '+Math.min(...fonts.map(font=>font.zero/Math.max(1,font.wider))).toFixed(4));
+  })();
   // A phone's HUD covers part of the view. Upright, the camera centres the pilot in
   // what is left; it may also look a little past the map, so nobody who walks
   // along the edge hides under a panel.

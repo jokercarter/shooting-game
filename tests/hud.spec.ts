@@ -4,7 +4,7 @@ import {test,expect,Page} from '@playwright/test';
 // every state below is exact and nothing depends on bots, luck or timing.
 const SIZES=[[1920,1080],[1440,1000],[1280,800],[800,600],[844,390],[390,844]] as const;
 // Small phones, phones whose browser keeps its bars, little windows, and laptops.
-const SIDEWAYS=[[568,320],[800,280],[480,320]] as const,UPRIGHT=[[320,568],[375,553],[600,481],[640,560]] as const,LOW=[[800,600],[1024,600],[1366,620],[1920,660]] as const;
+const SIDEWAYS=[[568,320],[800,280],[480,320]] as const,UPRIGHT=[[320,568],[375,553],[600,481],[640,560]] as const,LOW=[[800,600],[1024,600],[1366,620],[1920,660]] as const,OTHER_FONTS=[[568,320],[480,320],[320,568],[600,481]] as const;
 const WEAPONS:Record<string,[string,string,number]>={
   pulse:['Pulse Needle','1',-1],lobber:['Cinder Arc','2',1],flame:['Ember Reach','3',50],rotary:['Thorn Wheel','4',50],
   flare:['Comet Driver','5',1],prism:['Prism Thread','6',999999],seeker:['Morrow Seeker','7',1],cursor:['Wayfinder','8',1],
@@ -113,9 +113,14 @@ test('HUD groups never overlap and leave the middle of the field open',async({pa
 });
 
 // Fourteen weapons, points to spend, a toast, news and the death banner, all at once and in very little room.
-for(const [way,sizes] of [['sideways',SIDEWAYS],['upright or square',UPRIGHT],['wide but low, with the largest map',LOW]] as const)test(`nothing runs into anything else in a small window, ${way}`,async({page})=>{
+for(const [way,sizes] of [['sideways',SIDEWAYS],['upright or square',UPRIGHT],['wide but low, with the largest map',LOW],['with the wider fonts of other devices',OTHER_FONTS]] as const)test(`nothing runs into anything else in a small window, ${way}`,async({page})=>{
   // Only the page is measured here, so the field itself is not painted.
   await page.addInitScript(()=>{for(const paint of ['drawImage','fill','fillRect','stroke'] as const)CanvasRenderingContext2D.prototype[paint]=()=>{}});
+  // The page is drawn for fonts that only Windows has.
+  if(sizes===OTHER_FONTS)await page.route('**/arena/game.css**',async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,body:(await response.text()).replace(/(--font-(?:ui|num)):[^;]*;/g,'$1:Verdana,"DejaVu Sans",sans-serif;')});
+  });
   const match=await enter(page);await match.join();await holdToast(page);
   if(sizes===LOW)await page.locator('#option-minimap-scale').evaluate((input:HTMLInputElement)=>{input.value='1.4';input.dispatchEvent(new Event('change',{bubbles:true}))});
   const down={hp:0,dead:true,respawn_in:3,death_feedback:{id:1,cause:'combat',killer:'Nightwatch Captain',weapon:'seeker'}};
@@ -355,8 +360,13 @@ test('a shot that ends at the muzzle is still seen, heard and counted',async({pa
 test('a HUD with nothing new to say is left alone',async({page})=>{
   const match=await enter(page);await match.join();match.send({energy:40});
   await expect(page.locator('.score-row')).toHaveCount(6);
-  // The greeting has to fade first.
-  await expect(page.locator('#toast')).toHaveCSS('opacity','0',{timeout:15000});
+  // The greeting comes and goes first, and the bars settle: half a second without a transition.
+  await page.evaluate(async()=>{
+    for(let still=performance.now();performance.now()-still<500;){
+      await new Promise(requestAnimationFrame);
+      if(document.querySelector('#toast.show')||document.getAnimations().some(motion=>motion instanceof CSSTransition))still=performance.now();
+    }
+  });
   const watch=page.evaluate(async()=>{
     const written:string[]=[],sliding=new Set<string>(),end=performance.now()+900;
     const watcher=new MutationObserver(records=>{for(const {target} of records){

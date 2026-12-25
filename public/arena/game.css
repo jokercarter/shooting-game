@@ -38,7 +38,13 @@
 /* ===== 2 Base =========================================================== */
 /* Corners are cut square like a sprite; without corner-shape they round a little. */
 *,*::before,*::after{box-sizing:border-box;corner-shape:notch}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 html,body{width:100%;height:100%;margin:0;overflow:hidden}
+/* game.js sets --fit where the device's fonts run wider than the ones above. */
+*,*::before,*::after{font-size-adjust:var(--fit,none)!important}
+/* Text hidden at size zero stays out of it: Chrome would give it a width again. */
+.hud-live :is(#health-number,.upgrade-points,#ammo[data-now],.weapon-ammo[data-now]),
+.upgrade-box:has(#confirm-upgrade:disabled) .upgrade-grid button,.damage-direction{font-size-adjust:none!important}
 body{background:var(--well);color:var(--paper);font:14px/1.5 var(--font-ui)}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer}
