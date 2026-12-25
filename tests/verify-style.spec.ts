@@ -137,12 +137,15 @@ test('explosion tremor is view-gated and falls off with distance',async ({page})
   const result = await page.evaluate(() => {
     const w = window as any;
     const pilot = w.__morrowTestLocalPlayer();
-    // Try several directions so the sample stays on screen even when the
-    // pilot is pinned against the map edge.
+    // The shake counts from the view's centre or the pilot, whichever is
+    // nearer. Near the map edge those two are far apart, so sample from the
+    // centre and on the side away from the pilot: there the distance is exact.
+    const away = [pilot.camera_x - pilot.x, pilot.camera_y - pilot.y];
     const sample = (distance: number) => {
-      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [.7, .7], [-.7, .7], [.7, -.7], [-.7, -.7]];
+      const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [.7, .7], [-.7, .7], [.7, -.7], [-.7, -.7]]
+        .filter(([ux, uy]) => ux * away[0] + uy * away[1] >= 0);
       for (const [ux, uy] of dirs) {
-        const x = pilot.x + ux * distance, y = pilot.y + uy * distance;
+        const x = pilot.camera_x + ux * distance, y = pilot.camera_y + uy * distance;
         if (w.__morrowTestProject(x, y).inside) {
           return {distance, scale: w.__morrowTestTriggerExplosion({x, y, blast: 82}) };
         }
