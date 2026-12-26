@@ -29,8 +29,25 @@ $process = Start-Process -FilePath $python -ArgumentList @(
   '-B', '-m', 'uvicorn', 'backend.arena_public:app', '--host', '127.0.0.1', '--port', [string]$Port
 ) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
 
-Start-Sleep -Milliseconds 700
-$health = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 10
+$health = $null
+$failure = 'did not answer within 60 seconds'
+$deadline = (Get-Date).AddSeconds(60)
+while (!$health -and (Get-Date) -lt $deadline) {
+  if ($process.HasExited) {
+    $failure = 'stopped while starting'
+    break
+  }
+  try {
+    $health = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 5
+  } catch {
+    Start-Sleep -Milliseconds 250
+  }
+}
+if (!$health) {
+  Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+  $log = (Get-Content -LiteralPath $err -Tail 15 -ErrorAction SilentlyContinue) -join "`n"
+  throw "The local server $failure. See $err`n$log"
+}
 $state = [ordered]@{
   started_at = (Get-Date).ToUniversalTime().ToString('o')
   local_url = "http://127.0.0.1:$Port/arena/"
